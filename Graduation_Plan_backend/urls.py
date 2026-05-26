@@ -6,9 +6,10 @@ from rest_framework import routers
 from rest_framework_simplejwt.views import TokenRefreshView
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView, SpectacularRedocView
 
-from accounts.views import UserViewSet, MyTokenObtainPairView
-# from academic.views import ThemeViewSet          # commenté car pas encore implémenté
-# from scheduling.views import SoutenanceViewSet, SalleViewSet   # commenté si inexistants
+from accounts.views import (
+    UserViewSet, MyTokenObtainPairView, RegisterStudentView, MeView,
+    NotificationListView, NotificationMarkReadView, NotificationMarkAllReadView,
+)
 from documents.views import MemoireViewSet
 from finance.views import BordereauViewSet
 
@@ -27,9 +28,14 @@ urlpatterns = [
     path('api/', include(router.urls)),
     path('api/auth/token/', MyTokenObtainPairView.as_view(), name='token_obtain_pair'),
     path('api/auth/token/refresh/', TokenRefreshView.as_view(), name='token_refresh'),
+    path('api/auth/register/student/', RegisterStudentView.as_view(), name='register-student'),
+    path('api/auth/me/', MeView.as_view(), name='current-user'),
+    path('api/notifications/',              NotificationListView.as_view(),       name='notification-list'),
+    path('api/notifications/lire-tout/',    NotificationMarkAllReadView.as_view(), name='notification-lire-tout'),
+    path('api/notifications/<int:pk>/lire/', NotificationMarkReadView.as_view(),   name='notification-lire'),
     path('api/documents/', include('documents.urls')),
-    path('api/scheduling/', include('scheduling.urls')),   # contient indisponibilités, évaluations
-    path('api/academic/', include('academic.urls')),   
+    path('api/scheduling/', include('scheduling.urls')),
+    path('api/', include('academic.urls')),
     path('api/schema/', SpectacularAPIView.as_view(), name='schema'),
     path('swagger/', SpectacularSwaggerView.as_view(url_name='schema'), name='swagger-ui'),
     path('redoc/', SpectacularRedocView.as_view(url_name='schema'), name='redoc'),

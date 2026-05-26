@@ -56,99 +56,45 @@ class Soutenance(models.Model):
         ]
 
     def clean(self):
-        from .models import Indisponibilite
-
-        # 1. Étudiant éligible
+        """Règles métier IPNET — appelé par full_clean() avant chaque save."""
         if not self.etudiant.is_eligible:
-            raise ValidationError("L'étudiant n'est pas éligible.")
+            raise ValidationError("L'étudiant n'est pas éligible (UE non validées ou frais non payés).")
 
-        # 2. Conflit salle (±59 min)
         if self.salle and self.date_soutenance:
             start = self.date_soutenance - timedelta(minutes=59)
-            end = self.date_soutenance + timedelta(minutes=59)
-
+            end   = self.date_soutenance + timedelta(minutes=59)
             conflit = Soutenance.objects.filter(
-                salle=self.salle,
-                date_soutenance__range=(start, end)
+                salle=self.salle, date_soutenance__range=(start, end)
             ).exclude(id=self.id)
-
             if conflit.exists():
-                raise ValidationError(f"La salle {self.salle.nom} est déjà occupée.")
+                raise ValidationError(f"La salle {self.salle.nom} est déjà occupée sur ce créneau.")
 
-        # 3. Niveau Master
-        if self.etudiant.filiere.niveau == 'MASTER':
+        if self.etudiant.filiere and self.etudiant.filiere.niveau == 'MASTER':
             if not getattr(self.president, 'is_doctor', False):
-                raise ValidationError("Président doit être Docteur.")
+                raise ValidationError("Le Président du jury doit être Docteur pour un Master.")
             if not getattr(self.examinateur, 'is_doctor', False):
-                raise ValidationError("Examinateur doit être Docteur.")
+                raise ValidationError("L'Examinateur doit être Docteur pour un Master.")
 
-        # 4. Pré-soutenance
-        try:
-            pre = self.etudiant.pre_soutenance
-            if pre.statut != 'VALIDE':
-                raise ValidationError("Pré-soutenance non validée.")
-        except PreSoutenance.DoesNotExist:
-            raise ValidationError("Aucune pré-soutenance trouvée.")
-
-        # 5. Indisponibilités jurés
         for membre in [self.president, self.examinateur, self.directeur_memoire]:
-            if Indisponibilite.objects.filter(
+            if membre and Indisponibilite.objects.filter(
                 utilisateur=membre,
                 date_debut__lt=self.date_soutenance,
-                date_fin__gt=self.date_soutenance
+                date_fin__gt=self.date_soutenance,
             ).exists():
-                raise ValidationError(f"{membre.get_full_name()} est indisponible.")
+                raise ValidationError(f"{membre.get_full_name()} est indisponible à cette date.")
 
-        # 6. Indisponibilité salle
         if self.salle and Indisponibilite.objects.filter(
             salle=self.salle,
             date_debut__lt=self.date_soutenance,
-            date_fin__gt=self.date_soutenance
+            date_fin__gt=self.date_soutenance,
         ).exists():
             raise ValidationError(f"La salle {self.salle.nom} est indisponible.")
-    pre_soutenance_validee = models.BooleanField(default=False, verbose_name="Pre-soutenance effectuee")
-    est_cloturee = models.BooleanField(default=False)
-    lien_meet = models.URLField(blank=True, null=True, help_text="En cas d'absence physique (Regle Meet)")
-
-    class Meta:
-        verbose_name = "Soutenance"
-        unique_together = ['salle', 'date_soutenance']
-
-    def clean(self):
-        """Algorithme de verification des regles metier IPNET."""
-        if not self.etudiant.is_eligible:
-            raise ValidationError("L'etudiant n'est pas eligible (UE non validees ou frais non payes).")
-
-        if self.salle and self.date_soutenance:
-            start_time = self.date_soutenance - timedelta(minutes=59)
-            end_time = self.date_soutenance + timedelta(minutes=59)
-
-            conflit = Soutenance.objects.filter(
-                salle=self.salle,
-                date_soutenance__range=(start_time, end_time)
-            ).exclude(id=self.id)
-
-            if conflit.exists():
-                raise ValidationError(
-                    f"La salle {self.salle.nom} est deja occupee sur ce creneau horaire."
-                )
-
-        if self.etudiant.filiere.niveau == 'MASTER':
-            if not self.president.is_doctor:
-                raise ValidationError("Le President du jury doit etre Docteur pour une soutenance de Master.")
-            if not self.examinateur.is_doctor:
-                raise ValidationError("L'Examinateur doit etre Docteur pour une soutenance de Master.")
-
-        if not self.pre_soutenance_validee:
-            pass
 
     def save(self, *args, **kwargs):
         if self.pk:
             original = Soutenance.objects.get(pk=self.pk)
             if original.est_cloturee:
-                raise ValidationError("Soutenance clôturée, modification interdite.")
-                raise ValidationError("Cette soutenance est cloturee. Les modifications sont interdites.")
-
+                raise ValidationError("Soutenance clôturée — modifications interdites.")
         self.full_clean()
         super().save(*args, **kwargs)
 
@@ -229,3 +175,44 @@ class Indisponibilite(models.Model):
         if self.utilisateur:
             return f"{self.utilisateur.get_full_name()} indisponible du {self.date_debut} au {self.date_fin}"
         return f"Salle {self.salle.nom} indisponible du {self.date_debut} au {self.date_fin}"
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# CALENDRIER DYNAMIQUE
+# ══════════════════════════════════════════════════════════════════════════
+
+class EvenementCalendrier(models.Model):
+    TYPE_CHOICES = [
+        ('DEPOT_MEMOIRE',      'Dépôt mémoire'),
+        ('LIMITE_CORRECTIONS', 'Limite corrections'),
+        ('SOUTENANCE',         'Soutenance'),
+        ('RATTRAPAGE',         'Rattrapage'),
+        ('REUNION',            'Réunion'),
+        ('AUTRE',              'Autre'),
+    ]
+
+    titre           = models.CharField(max_length=255)
+    type_evenement  = models.CharField(max_length=25, choices=TYPE_CHOICES, default='AUTRE')
+    description     = models.TextField(blank=True, null=True)
+    date_debut      = models.DateTimeField()
+    date_fin        = models.DateTimeField(null=True, blank=True)
+    tout_la_journee = models.BooleanField(default=False)
+    couleur         = models.CharField(max_length=7, default='#C8963E')
+    soutenance      = models.ForeignKey(
+        Soutenance, on_delete=models.SET_NULL,
+        null=True, blank=True, related_name='evenements',
+    )
+    cree_par = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL, null=True,
+        related_name='evenements_crees',
+    )
+    date_creation = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering            = ['date_debut']
+        verbose_name        = "Événement Calendrier"
+        verbose_name_plural = "Événements Calendrier"
+
+    def __str__(self):
+        return f"[{self.type_evenement}] {self.titre} — {self.date_debut:%d/%m/%Y}"

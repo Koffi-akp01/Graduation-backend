@@ -47,3 +47,12 @@ class IsDirectionOrOrganisation(permissions.BasePermission):
             request.user.is_authenticated and
             request.user.role in ['ADMIN_ACADEMIC', 'CHARGE_ORGANISATION']
         )
+
+
+class IsRecouvrementOrAdmin(permissions.BasePermission):
+    """Acces reserve au Service de Recouvrement ou a la Direction Academique"""
+    def has_permission(self, request, view):
+        return (
+            request.user.is_authenticated and
+            request.user.role in ['SERVICE_RECOUVREMENT', 'ADMIN_ACADEMIC']
+        )

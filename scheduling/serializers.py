@@ -1,6 +1,5 @@
 from rest_framework import serializers
-from .models import Soutenance, Salle, Evaluation, Indisponibilite
-from rest_framework import serializers
+from .models import Soutenance, Salle, Evaluation, Indisponibilite, EvenementCalendrier
 
 
 class SalleSerializer(serializers.ModelSerializer):
@@ -9,12 +8,11 @@ class SalleSerializer(serializers.ModelSerializer):
         fields = ['id', 'nom', 'capacite', 'equipements', 'est_disponible']
 
 class SoutenanceSerializer(serializers.ModelSerializer):
-    # Affichage des noms au lieu des simples IDs pour le frontend
     etudiant_details = serializers.ReadOnlyField(source='etudiant.user.get_full_name')
     filiere = serializers.ReadOnlyField(source='etudiant.filiere.nom')
     salle_nom = serializers.ReadOnlyField(source='salle.nom')
-    
-    # Détails du Jury
+    theme_titre = serializers.ReadOnlyField(source='theme.titre')
+
     president_nom = serializers.ReadOnlyField(source='president.get_full_name')
     examinateur_nom = serializers.ReadOnlyField(source='examinateur.get_full_name')
     directeur_nom = serializers.ReadOnlyField(source='directeur_memoire.get_full_name')
@@ -22,10 +20,10 @@ class SoutenanceSerializer(serializers.ModelSerializer):
     class Meta:
         model = Soutenance
         fields = [
-            'id', 'etudiant', 'etudiant_details', 'filiere', 'theme', 
-            'salle', 'salle_nom', 'date_soutenance', 'session', 
-            'president', 'president_nom', 'examinateur', 'examinateur_nom', 
-            'directeur_memoire', 'directeur_nom', 'pre_soutenance_validee', 
+            'id', 'etudiant', 'etudiant_details', 'filiere', 'theme', 'theme_titre',
+            'salle', 'salle_nom', 'date_soutenance', 'session',
+            'president', 'president_nom', 'examinateur', 'examinateur_nom',
+            'directeur_memoire', 'directeur_nom', 'pre_soutenance_validee',
             'est_cloturee', 'lien_meet'
         ]
 
@@ -73,3 +71,19 @@ class IndisponibiliteSerializer(serializers.ModelSerializer):
         model = Indisponibilite
         fields = '__all__'
         read_only_fields = ['id']
+
+
+class EvenementCalendrierSerializer(serializers.ModelSerializer):
+    cree_par_nom = serializers.SerializerMethodField(read_only=True)
+
+    class Meta:
+        model  = EvenementCalendrier
+        fields = [
+            'id', 'titre', 'type_evenement', 'description',
+            'date_debut', 'date_fin', 'tout_la_journee', 'couleur',
+            'soutenance', 'cree_par', 'cree_par_nom', 'date_creation',
+        ]
+        read_only_fields = ['id', 'date_creation', 'cree_par', 'cree_par_nom']
+
+    def get_cree_par_nom(self, obj):
+        return obj.cree_par.get_full_name() if obj.cree_par else None

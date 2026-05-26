@@ -1,4 +1,3 @@
-import os
 from django.db import models
 from django.conf import settings
 from academic.models import StudentProfile
@@ -69,6 +68,8 @@ class Document(models.Model):
     fichier = models.FileField(upload_to='documents/%Y/%m/%d/')
     version = models.IntegerField(default=1)
     est_valide = models.BooleanField(default=False)
+    est_rejete = models.BooleanField(default=False)
+    motif_rejet = models.TextField(blank=True, null=True)
     commentaire = models.TextField(blank=True, null=True)
     date_upload = models.DateTimeField(auto_now_add=True)
     date_modification = models.DateTimeField(auto_now=True)
@@ -108,14 +109,96 @@ class Document(models.Model):
         ).order_by('-version').first()
         return self.id == dernier.id if dernier else True
     
+def _gen_code_archive():
+    """Génère un code unique ARCH-YYYY-NNNN."""
+    from django.utils import timezone
+    year = timezone.now().year
+    last = ArchiveDossier.objects.filter(code_archive__startswith=f'ARCH-{year}-').count()
+    return f'ARCH-{year}-{last + 1:04d}'
+
+
+class ArchiveDossier(models.Model):
+    STATUT_CHOICES = [
+        ('EN_ATTENTE',  'En attente de signatures'),
+        ('PV_PARTIEL',  'PV partiellement signé'),
+        ('ARCHIVE',     'Archivé — dossier clos'),
+    ]
+
+    etudiant      = models.OneToOneField(
+        StudentProfile, on_delete=models.PROTECT, related_name='archive_dossier'
+    )
+    code_archive  = models.CharField(max_length=30, unique=True, verbose_name="Code d'archive")
+
+    # Documents finaux
+    memoire_final = models.ForeignKey(
+        Document, on_delete=models.PROTECT,
+        null=True, blank=True, related_name='archives'
+    )
+    pv_fichier    = models.FileField(upload_to='archives/pvs/%Y/%m/', null=True, blank=True,
+                                     verbose_name="PV signé (PDF)")
+
+    # Signatures du PV
+    pv_signe_president   = models.BooleanField(default=False, verbose_name="Signé — Président jury")
+    pv_signe_examinateur = models.BooleanField(default=False, verbose_name="Signé — Examinateur")
+    pv_signe_directeur   = models.BooleanField(default=False, verbose_name="Signé — Directeur mémoire")
+
+    # Résultats soutenance
+    note_finale = models.FloatField(null=True, blank=True)
+    mention     = models.CharField(max_length=50, blank=True)
+
+    statut      = models.CharField(max_length=20, choices=STATUT_CHOICES, default='EN_ATTENTE')
+    commentaire = models.TextField(blank=True, null=True)
+
+    archive_par    = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
+        null=True, blank=True, related_name='archives_creees'
+    )
+    date_archivage = models.DateTimeField(auto_now_add=True)
+    date_cloture   = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        verbose_name        = "Archive Dossier"
+        verbose_name_plural = "Archives Dossiers"
+        ordering            = ['-date_archivage']
+
+    def _update_statut(self):
+        sigs = [self.pv_signe_president, self.pv_signe_examinateur, self.pv_signe_directeur]
+        if all(sigs):
+            self.statut = 'ARCHIVE'
+            if not self.date_cloture:
+                from django.utils import timezone
+                self.date_cloture = timezone.now()
+        elif any(sigs):
+            self.statut = 'PV_PARTIEL'
+        else:
+            self.statut = 'EN_ATTENTE'
+
+    def save(self, *args, **kwargs):
+        if not self.code_archive:
+            self.code_archive = _gen_code_archive()
+        self._update_statut()
+        super().save(*args, **kwargs)
+
+    @property
+    def nb_signatures(self):
+        return sum([self.pv_signe_president, self.pv_signe_examinateur, self.pv_signe_directeur])
+
+    def __str__(self):
+        return f"[{self.code_archive}] {self.etudiant.user.get_full_name()}"
+
+
 class LogEntry(models.Model):
     ACTION_CHOICES = [
-        ('CREATE', 'Création'),
-        ('UPDATE', 'Modification'),
-        ('DELETE', 'Suppression'),
-        ('UPLOAD', 'Upload'),
+        ('CREATE',   'Création'),
+        ('UPDATE',   'Modification'),
+        ('DELETE',   'Suppression'),
+        ('UPLOAD',   'Upload'),
         ('VALIDATE', 'Validation'),
-        ('BLOCK', 'Blocage'),
+        ('VALIDER',  'Validation document'),
+        ('REJETER',  'Rejet document'),
+        ('ANALYSE',  'Analyse'),
+        ('ARCHIVE',  'Archivage'),
+        ('BLOCK',    'Blocage'),
     ]
     
     utilisateur = models.ForeignKey(
@@ -136,3 +219,29 @@ class LogEntry(models.Model):
     
     def __str__(self):
         return f"{self.date_heure} - {self.utilisateur} - {self.action}"
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# ANNOTATIONS INLINE SUR DOCUMENT
+# ══════════════════════════════════════════════════════════════════════════
+
+class AnnotationDocument(models.Model):
+    document   = models.ForeignKey(Document, on_delete=models.CASCADE, related_name='annotations')
+    annotateur = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='annotations_posees'
+    )
+    page       = models.IntegerField(default=1, verbose_name="Numéro de page")
+    x_pct      = models.FloatField(help_text="Position X en % de la largeur (0-100)")
+    y_pct      = models.FloatField(help_text="Position Y en % de la hauteur (0-100)")
+    texte      = models.TextField()
+    couleur    = models.CharField(max_length=7, default='#FF0000')
+    est_resolu = models.BooleanField(default=False)
+    date_creation = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering            = ['page', 'y_pct']
+        verbose_name        = "Annotation Document"
+        verbose_name_plural = "Annotations Documents"
+
+    def __str__(self):
+        return f"Annot. p.{self.page} [{self.annotateur.username}] — {self.texte[:40]}"

@@ -8,19 +8,14 @@ from django.utils import timezone
 from django.http import FileResponse, Http404
 from datetime import timedelta
 import os
+from rest_framework.views import APIView
 from accounts.permissions import IsDirectionAcademique, IsDirectionOrOrganisation
-from .models import Soutenance, Indisponibilite, Salle, Evaluation
-from .serializers import SoutenanceSerializer, SalleSerializer, IndisponibiliteSerializer, EvaluationSerializer
+from .models import Soutenance, Indisponibilite, Salle, Evaluation, EvenementCalendrier
+from .serializers import (
+    SoutenanceSerializer, SalleSerializer, IndisponibiliteSerializer,
+    EvaluationSerializer, EvenementCalendrierSerializer,
+)
 from .permissions import EstMembreJury, PeutValiderEvaluation
-from rest_framework import viewsets, serializers, permissions
-from rest_framework.decorators import action
-from rest_framework.response import Response
-from django.db.models import Count, Avg
-from django.utils.dateparse import parse_datetime
-from datetime import timedelta
-
-from .models import Soutenance, Salle, Evaluation
-from .serializers import SoutenanceSerializer, SalleSerializer
 from accounts.permissions import IsDirectionOrOrganisation, IsDirectionAcademique
 
 
@@ -108,6 +103,47 @@ class SoutenanceViewSet(viewsets.ModelViewSet):
         serializer = SalleSerializer(disponibles, many=True)
         return Response(serializer.data)
 
+    @action(detail=False, methods=['get'], permission_classes=[IsDirectionOrOrganisation])
+    def etudiants_sans_soutenance(self, request):
+        """Étudiants avec thème VALIDATED mais sans Soutenance encore planifiée."""
+        from academic.models import StudentProfile, ThemeSoutenance
+        deja_planifies = Soutenance.objects.values_list('etudiant_id', flat=True)
+        themes = (
+            ThemeSoutenance.objects
+            .filter(statut='VALIDATED')
+            .exclude(etudiant_id__in=deja_planifies)
+            .select_related('etudiant__user', 'etudiant__filiere')
+        )
+        result = []
+        for theme in themes:
+            etudiant = theme.etudiant
+            result.append({
+                'etudiant_id':  etudiant.id,
+                'theme_id':     theme.id,
+                'nom':          etudiant.user.last_name,
+                'prenom':       etudiant.user.first_name,
+                'matricule':    etudiant.matricule,
+                'filiere':      etudiant.get_filiere_choisie_display() if etudiant.filiere_choisie else (etudiant.filiere.code if etudiant.filiere else '—'),
+                'titre_theme':  theme.titre,
+                'est_eligible': etudiant.is_eligible,
+            })
+        return Response(result)
+
+    @action(detail=True, methods=['patch'], permission_classes=[IsDirectionAcademique])
+    def cloturer(self, request, pk=None):
+        """Clôture une soutenance après que le jury a signé l'évaluation."""
+        soutenance = self.get_object()
+        if soutenance.est_cloturee:
+            return Response({'detail': 'Soutenance déjà clôturée.'}, status=400)
+        try:
+            if not soutenance.resultat.est_signe_par_tous:
+                return Response({'detail': "L'évaluation doit être signée par le président avant clôture."}, status=400)
+        except Evaluation.DoesNotExist:
+            return Response({'detail': 'Aucune évaluation enregistrée pour cette soutenance.'}, status=400)
+        Soutenance.objects.filter(pk=soutenance.pk).update(est_cloturee=True)
+        soutenance.refresh_from_db()
+        return Response(SoutenanceSerializer(soutenance).data)
+
     @action(detail=False, methods=['get'], permission_classes=[IsDirectionAcademique])
     def statistiques_session(self, request):
         stats = {
@@ -168,6 +204,19 @@ class EvaluationViewSet(viewsets.ModelViewSet):
     serializer_class = EvaluationSerializer
     permission_classes = [permissions.IsAuthenticated]
 
+    def get_queryset(self):
+        user = self.request.user
+        if user.role in ['PRESIDENT_JURY', 'EXAMINER']:
+            return Evaluation.objects.filter(
+                django_models.Q(soutenance__president=user) |
+                django_models.Q(soutenance__examinateur=user)
+            )
+        if user.role in ['INTERNAL_TRAINER', 'EXTERNAL_TRAINER']:
+            return Evaluation.objects.filter(soutenance__directeur_memoire=user)
+        if user.role in ['ADMIN_ACADEMIC', 'CHARGE_ORGANISATION', 'CHEF_SERVICE_EXAM']:
+            return Evaluation.objects.all()
+        return Evaluation.objects.none()
+
     def get_permissions(self):
         if self.action in ['update', 'partial_update']:
             return [permissions.IsAuthenticated(), EstMembreJury()]
@@ -227,3 +276,69 @@ class EvaluationViewSet(viewsets.ModelViewSet):
             as_attachment=True,
             filename=os.path.basename(evaluation.pv_genere.name)
         )
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# CALENDRIER DYNAMIQUE
+# ══════════════════════════════════════════════════════════════════════════
+
+_CALENDRIER_WRITE_ROLES = ('ADMIN_ACADEMIC', 'CHARGE_ORGANISATION', 'CHEF_SERVICE_EXAM')
+
+
+class EvenementCalendrierListCreateView(APIView):
+    """GET /api/scheduling/evenements/  |  POST (rôles admin/organisation)"""
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        qs = EvenementCalendrier.objects.select_related('cree_par').all()
+        type_filter = request.query_params.get('type')
+        if type_filter:
+            qs = qs.filter(type_evenement=type_filter)
+        return Response(EvenementCalendrierSerializer(qs, many=True).data)
+
+    def post(self, request):
+        if request.user.role not in _CALENDRIER_WRITE_ROLES:
+            return Response({'detail': 'Non autorisé.'}, status=403)
+        serializer = EvenementCalendrierSerializer(data=request.data)
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=400)
+        evt = serializer.save(cree_par=request.user)
+        return Response(EvenementCalendrierSerializer(evt).data, status=201)
+
+
+class EvenementCalendrierDetailView(APIView):
+    """GET / PATCH / DELETE /api/scheduling/evenements/<pk>/"""
+    permission_classes = [permissions.IsAuthenticated]
+
+    def _get(self, pk):
+        try:
+            return EvenementCalendrier.objects.get(pk=pk)
+        except EvenementCalendrier.DoesNotExist:
+            return None
+
+    def get(self, request, pk):
+        evt = self._get(pk)
+        if not evt:
+            return Response({'detail': 'Introuvable.'}, status=404)
+        return Response(EvenementCalendrierSerializer(evt).data)
+
+    def patch(self, request, pk):
+        if request.user.role not in _CALENDRIER_WRITE_ROLES:
+            return Response({'detail': 'Non autorisé.'}, status=403)
+        evt = self._get(pk)
+        if not evt:
+            return Response({'detail': 'Introuvable.'}, status=404)
+        serializer = EvenementCalendrierSerializer(evt, data=request.data, partial=True)
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=400)
+        serializer.save()
+        return Response(serializer.data)
+
+    def delete(self, request, pk):
+        if request.user.role not in _CALENDRIER_WRITE_ROLES:
+            return Response({'detail': 'Non autorisé.'}, status=403)
+        evt = self._get(pk)
+        if not evt:
+            return Response({'detail': 'Introuvable.'}, status=404)
+        evt.delete()
+        return Response(status=204)

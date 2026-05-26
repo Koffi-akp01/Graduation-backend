@@ -12,7 +12,7 @@ class Bordereau(models.Model):
     
     # Références de transaction
     numero_bordereau = models.CharField(max_length=100, unique=True, verbose_name="N° du Bordereau")
-    banque = models.CharField(max_length=100, default="ECOBANK", help_text="Banque de dépôt")
+    banque = models.CharField(max_length=100, default="CORIS BANK", help_text="Banque de dépôt")
     
     # Montants spécifiques IPNET (Règle 4.4 : 100.000 ou 150.000)
     MONTANT_CHOICES = [
