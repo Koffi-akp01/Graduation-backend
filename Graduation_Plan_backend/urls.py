@@ -11,7 +11,14 @@ from accounts.views import (
     NotificationListView, NotificationMarkReadView, NotificationMarkAllReadView,
 )
 from documents.views import MemoireViewSet
-from finance.views import BordereauViewSet
+from finance.views import (
+    BordereauViewSet,
+    TarifScolariteView,
+    ScolariteEtudiantListView,
+    PaiementScolariteListCreateView,
+    EngagementListCreateView,
+    EngagementDetailView,
+)
 
 router = routers.DefaultRouter()
 router.register(r'users', UserViewSet, basename='user')
@@ -36,6 +43,13 @@ urlpatterns = [
     path('api/documents/', include('documents.urls')),
     path('api/scheduling/', include('scheduling.urls')),
     path('api/', include('academic.urls')),
+
+    # ── Scolarité ─────────────────────────────────────────────────────────
+    path('api/scolarite/tarifs/',              TarifScolariteView.as_view(),           name='scolarite-tarifs'),
+    path('api/scolarite/etudiants/',           ScolariteEtudiantListView.as_view(),    name='scolarite-etudiants'),
+    path('api/scolarite/paiements/',           PaiementScolariteListCreateView.as_view(), name='scolarite-paiements'),
+    path('api/scolarite/engagements/',         EngagementListCreateView.as_view(),     name='scolarite-engagements'),
+    path('api/scolarite/engagements/<int:pk>/', EngagementDetailView.as_view(),        name='scolarite-engagement-detail'),
     path('api/schema/', SpectacularAPIView.as_view(), name='schema'),
     path('swagger/', SpectacularSwaggerView.as_view(url_name='schema'), name='swagger-ui'),
     path('redoc/', SpectacularRedocView.as_view(url_name='schema'), name='redoc'),

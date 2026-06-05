@@ -1,6 +1,6 @@
 from django.urls import path
 
-from .admin_views import AdminGlobalStatsView, AdminAuditLogsView, AdminUsersListView
+from .admin_views import AdminGlobalStatsView, AdminAuditLogsView, AdminUsersListView, AdminCreateUserView, AdminToggleUserView
 from .views import (
     AnalyserDocumentView,
     DecisionDocumentView,
@@ -136,7 +136,9 @@ urlpatterns = [
     path('recouvrement/etudiants/<int:etudiant_id>/facturer/', RecouvrementEnvoyerFactureView.as_view(), name='recouvrement-facturer'),
 
     # ── Admin stats & audit (/api/admin/…) ──────────────────────────────
-    path('admin/stats/',      AdminGlobalStatsView.as_view(), name='admin-stats'),
-    path('admin/audit-logs/', AdminAuditLogsView.as_view(),   name='admin-audit-logs'),
-    path('admin/users/',      AdminUsersListView.as_view(),    name='admin-users'),
+    path('admin/stats/',                  AdminGlobalStatsView.as_view(),  name='admin-stats'),
+    path('admin/audit-logs/',             AdminAuditLogsView.as_view(),    name='admin-audit-logs'),
+    path('admin/users/',                  AdminUsersListView.as_view(),    name='admin-users'),
+    path('admin/users/create/',           AdminCreateUserView.as_view(),   name='admin-users-create'),
+    path('admin/users/<int:pk>/toggle/',  AdminToggleUserView.as_view(),   name='admin-users-toggle'),
 ]

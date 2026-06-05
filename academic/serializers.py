@@ -140,6 +140,7 @@ class AffectationDirecteurSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'etudiant', 'directeur', 'statut',
             'date_demande', 'date_decision', 'decide_par', 'motif_refus',
+            'motif_reattribution',
             'etudiant_nom', 'directeur_nom', 'decide_par_nom',
         ]
         read_only_fields = ['id', 'etudiant', 'statut', 'date_demande', 'date_decision', 'decide_par']

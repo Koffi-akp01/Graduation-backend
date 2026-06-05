@@ -470,13 +470,14 @@ class AnalyserDocumentView(APIView):
                 status=403,
             )
 
-        # Extraction du texte
-        text = extract_text(doc.fichier)
+        # Extraction du texte (retourne maintenant un tuple)
+        text, extraction_warning = extract_text(doc.fichier)
         if len(text.split()) < 50:
-            return Response(
-                {'detail': 'Document trop court ou illisible pour l\'analyse.'},
-                status=400,
+            detail = (
+                extraction_warning
+                or 'Document trop court ou illisible pour l\'analyse.'
             )
+            return Response({'detail': detail}, status=400)
 
         # Analyse IA
         ia_result = analyse_ai(text)
@@ -486,7 +487,7 @@ class AnalyserDocumentView(APIView):
         corpus = []
         for other in other_docs:
             try:
-                other_text = extract_text(other.fichier)
+                other_text, _ = extract_text(other.fichier)
                 if len(other_text.split()) < 30:
                     continue
                 titre = f'Mémoire #{other.id}'
@@ -506,17 +507,19 @@ class AnalyserDocumentView(APIView):
             objet_type='Document',
             objet_id=doc.id,
             details={
-                'plagiat_score': plagiat_result['score'],
-                'ia_score':      ia_result['score'],
+                'plagiat_score':      plagiat_result['score'],
+                'ia_score':           ia_result['score'],
+                'extraction_warning': extraction_warning,
             },
         )
 
         return Response({
-            'document_id': doc.id,
-            'etudiant':    str(doc.etudiant) if doc.etudiant else '—',
-            'version':     doc.version,
-            'plagiat':     plagiat_result,
-            'ia':          ia_result,
+            'document_id':        doc.id,
+            'etudiant':           str(doc.etudiant) if doc.etudiant else '—',
+            'version':            doc.version,
+            'plagiat':            plagiat_result,
+            'ia':                 ia_result,
+            'extraction_warning': extraction_warning,
         })
 
 
@@ -1085,21 +1088,77 @@ class AffectationDetailView(APIView):
         if not obj:
             return Response({'detail': 'Introuvable.'}, status=404)
 
-        nouveau_statut = request.data.get('statut')
-        if nouveau_statut not in ('ACCEPTE', 'REFUSE'):
-            return Response({'detail': 'statut invalide (ACCEPTE ou REFUSE).'}, status=400)
+        from accounts.models import Notification
+        action = request.data.get('statut')
 
-        obj.statut        = nouveau_statut
+        # ── Réattribution directe ──────────────────────────────────────────
+        if action == 'REATTRIBUER':
+            nouveau_dir_id = request.data.get('nouveau_directeur')
+            motif          = request.data.get('motif_reattribution', '').strip()
+            if not nouveau_dir_id:
+                return Response({'detail': 'nouveau_directeur est requis.'}, status=400)
+            if not motif:
+                return Response({'detail': 'motif_reattribution est requis.'}, status=400)
+            from accounts.models import User as AccountUser
+            try:
+                nouveau_dir = AccountUser.objects.get(
+                    id=nouveau_dir_id,
+                    role__in=('INTERNAL_TRAINER', 'EXTERNAL_TRAINER'),
+                )
+            except AccountUser.DoesNotExist:
+                return Response({'detail': 'Directeur introuvable.'}, status=404)
+
+            ancien_dir = obj.directeur
+            obj.directeur           = nouveau_dir
+            obj.statut              = 'ACCEPTE'
+            obj.decide_par          = request.user
+            obj.date_decision       = tz.now()
+            obj.motif_reattribution = motif
+            obj.save()
+
+            etudiant_nom    = obj.etudiant.user.get_full_name() or obj.etudiant.user.username
+            nouveau_dir_nom = nouveau_dir.get_full_name() or nouveau_dir.username
+            ancien_dir_nom  = ancien_dir.get_full_name() or ancien_dir.username
+
+            # Notifier l'étudiant
+            Notification.objects.create(
+                destinataire=obj.etudiant.user,
+                titre='Directeur de mémoire réattribué',
+                message=(
+                    f"La direction académique vous a attribué un nouveau directeur de mémoire.\n\n"
+                    f"Nouveau directeur : {nouveau_dir_nom}\n"
+                    f"Motif de réattribution : {motif}\n\n"
+                    f"Vous pouvez maintenant le contacter via le chat."
+                ),
+                type_notif='AFFECTATION',
+                lien=f'/chat/{obj.id}',
+            )
+            # Notifier le nouveau directeur
+            Notification.objects.create(
+                destinataire=nouveau_dir,
+                titre=f'Nouvelle affectation — {etudiant_nom}',
+                message=(
+                    f"La direction académique vous a affecté l'étudiant {etudiant_nom} "
+                    f"comme directeur de mémoire.\n\nMotif de réattribution : {motif}"
+                ),
+                type_notif='AFFECTATION',
+                lien='/directeur/suivi',
+            )
+            return Response(AffectationDirecteurSerializer(obj).data)
+
+        # ── Accepter / (Refuser gardé pour compatibilité) ──────────────────
+        if action not in ('ACCEPTE', 'REFUSE'):
+            return Response({'detail': "statut invalide. Valeurs : ACCEPTE, REFUSE, REATTRIBUER."}, status=400)
+
+        obj.statut        = action
         obj.decide_par    = request.user
         obj.date_decision = tz.now()
-        if nouveau_statut == 'REFUSE':
+        if action == 'REFUSE':
             obj.motif_refus = request.data.get('motif_refus', '')
         obj.save()
 
-        # Notifier l'étudiant et le directeur
-        from accounts.models import Notification
         directeur_nom = obj.directeur.get_full_name() or obj.directeur.username
-        if nouveau_statut == 'ACCEPTE':
+        if action == 'ACCEPTE':
             Notification.objects.create(
                 destinataire=obj.etudiant.user,
                 titre='Directeur affecté ✓',

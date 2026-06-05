@@ -198,7 +198,8 @@ class AffectationDirecteur(models.Model):
         related_name='decisions_affectation',
         limit_choices_to={'role': 'ADMIN_ACADEMIC'},
     )
-    motif_refus = models.TextField(blank=True, null=True)
+    motif_refus         = models.TextField(blank=True, null=True)
+    motif_reattribution = models.TextField(blank=True, default='')
 
     class Meta:
         ordering            = ['-date_demande']

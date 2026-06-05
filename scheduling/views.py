@@ -47,18 +47,58 @@ class SoutenanceViewSet(viewsets.ModelViewSet):
             return Soutenance.objects.filter(examinateur=user)
         if user.role in ['INTERNAL_TRAINER', 'EXTERNAL_TRAINER']:
             return Soutenance.objects.filter(directeur_memoire=user)
-        if user.role in ['ADMIN_ACADEMIC', 'CHARGE_ORGANISATION']:
+        if user.role in ['ADMIN_ACADEMIC', 'CHARGE_ORGANISATION', 'CHEF_SERVICE_EXAM']:
             return Soutenance.objects.all()
         return Soutenance.objects.none()
 
     def perform_create(self, serializer):
         student = serializer.validated_data['etudiant']
         erreurs = student.verifier_conformite_dossier()
-
         if erreurs:
             raise serializers.ValidationError({"blocage": erreurs})
 
-        serializer.save()
+        soutenance = serializer.save()
+        self._notifier_parties(soutenance)
+
+    def _notifier_parties(self, soutenance):
+        from accounts.models import Notification
+        etudiant_nom = soutenance.etudiant.user.get_full_name()
+        date_str  = soutenance.date_soutenance.strftime('%d/%m/%Y à %H:%M')
+        salle_str = str(soutenance.salle) if soutenance.salle else 'à définir'
+
+        jury = [
+            (soutenance.president,         'Président du jury',     '/jury/notation'),
+            (soutenance.examinateur,       'Examinateur',           '/jury/notation'),
+            (soutenance.directeur_memoire, 'Directeur de mémoire',  '/directeur/suivi'),
+        ]
+        for membre, role, lien in jury:
+            if membre:
+                Notification.objects.create(
+                    destinataire=membre,
+                    titre=f'[Soutenance] {etudiant_nom} — {date_str}',
+                    message=(
+                        f"Vous êtes {role} pour la soutenance de {etudiant_nom}.\n\n"
+                        f"Date : {date_str}\nSalle : {salle_str}\n\n"
+                        f"Veuillez vous assurer d'être disponible."
+                    ),
+                    type_notif='INFO',
+                    lien=lien,
+                )
+
+        # Notifier l'étudiant
+        Notification.objects.create(
+            destinataire=soutenance.etudiant.user,
+            titre=f'🎓 Soutenance planifiée — {date_str}',
+            message=(
+                f"Votre soutenance a été planifiée !\n\n"
+                f"Date : {date_str}\nSalle : {salle_str}\n"
+                f"Président du jury : {soutenance.president.get_full_name() if soutenance.president else '—'}\n"
+                f"Examinateur : {soutenance.examinateur.get_full_name() if soutenance.examinateur else '—'}\n"
+                f"Directeur : {soutenance.directeur_memoire.get_full_name() if soutenance.directeur_memoire else '—'}"
+            ),
+            type_notif='INFO',
+            lien='/etudiant',
+        )
 
     @action(detail=False, methods=['get'])
     def salles_disponibles(self, request):
