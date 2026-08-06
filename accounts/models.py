@@ -5,6 +5,7 @@ from django.conf import settings
 class User(AbstractUser):
     # Liste des 10 rôles définis dans ton planning et cahier des charges
     ROLE_CHOICES = [
+        ('SYSADMIN', 'Administrateur Système'),
         ('ADMIN_ACADEMIC', 'Direction Académique'),
         ('CHEF_SERVICE_EXAM', 'Chef Service Examen'),
         ('SERVICE_RECOUVREMENT', 'Service de Recouvrement'),
@@ -72,7 +73,7 @@ class User(AbstractUser):
     matricule = models.CharField(
         max_length=30, blank=True, null=True, unique=True,
         verbose_name="Matricule",
-        help_text="DM-xxx (directeur), EX-xxx (examinateur), DA-xxx (direction), SE-xxx (examen), SR-xxx (recouvrement), CO-xxx (organisation)",
+        help_text="SA-xxx (administrateur système), DM-xxx (directeur), EX-xxx (examinateur), DA-xxx (direction), SE-xxx (examen), SR-xxx (recouvrement), CO-xxx (organisation)",
     )
 
     GENRE_CHOICES = [('M', 'Masculin'), ('F', 'Féminin')]

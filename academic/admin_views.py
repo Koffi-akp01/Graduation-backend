@@ -35,22 +35,46 @@ class AdminGlobalStatsView(APIView):
         })
 
 
+def _format_log_action(log):
+    """Formate une entrée LogEntry en libellé lisible pour le journal d'audit."""
+    obj = f"{log.objet_type} #{log.objet_id}"
+    d = log.details or {}
+
+    if log.action == 'UPLOAD':
+        v = d.get('version')
+        return f"Dépôt — {obj}" + (f" (v{v})" if v else "")
+    if log.action == 'VALIDER':
+        return f"Validation — {obj}"
+    if log.action == 'REJETER':
+        motif = d.get('motif')
+        return f"Rejet — {obj}" + (f" : {motif}" if motif else "")
+    if log.action == 'ANALYSE':
+        p, ia = d.get('plagiat_score'), d.get('ia_score')
+        return f"Analyse — {obj}" + (f" (plagiat {p}% / IA {ia}%)" if p is not None else "")
+    if log.action == 'ARCHIVE':
+        code = d.get('code_archive')
+        return f"Archivage — {obj}" + (f" ({code})" if code else "")
+    if log.action == 'UPDATE':
+        return f"Mise à jour — {obj}"
+    return f"{log.get_action_display()} — {obj}"
+
+
 class AdminAuditLogsView(APIView):
-    """GET /api/admin/audit-logs/"""
+    """GET /api/admin/audit-logs/ — trace des actions de validation/rejet/analyse/archivage sur les documents."""
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request):
-        from accounts.models import User
-        users = User.objects.order_by('-last_login')[:50]
+        from documents.models import LogEntry
+        entries = LogEntry.objects.select_related('utilisateur').order_by('-date_heure')[:50]
         logs = [
             {
-                'id':          u.id,
-                'utilisateur': u.get_full_name() or u.username,
-                'action':      f'Dernière connexion — rôle : {u.get_role_display()}',
-                'date':        u.last_login.isoformat() if u.last_login else '',
+                'id':          e.id,
+                'utilisateur': (e.utilisateur.get_full_name() or e.utilisateur.username) if e.utilisateur else 'Système',
+                'action':      _format_log_action(e),
+                'date':        e.date_heure.isoformat(),
                 'ip_address':  '—',
             }
-            for u in users
+            for e in entries
         ]
         return Response(logs)
 
@@ -88,7 +112,7 @@ class AdminCreateUserView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request):
-        if request.user.role != 'ADMIN_ACADEMIC':
+        if request.user.role not in ('ADMIN_ACADEMIC', 'SYSADMIN'):
             return Response({'detail': 'Non autorisé.'}, status=403)
         from accounts.models import User
 
@@ -127,7 +151,7 @@ class AdminToggleUserView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def patch(self, request, pk):
-        if request.user.role != 'ADMIN_ACADEMIC':
+        if request.user.role not in ('ADMIN_ACADEMIC', 'SYSADMIN'):
             return Response({'detail': 'Non autorisé.'}, status=403)
         from accounts.models import User
         try:

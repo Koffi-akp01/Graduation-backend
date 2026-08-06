@@ -30,13 +30,13 @@ class Soutenance(models.Model):
         settings.AUTH_USER_MODEL,
         on_delete=models.PROTECT,
         related_name="presidences",
-        limit_choices_to={'role': 'PRESIDENT_JURY'}
+        limit_choices_to={'role__in': ['PRESIDENT_JURY', 'INTERNAL_TRAINER', 'EXTERNAL_TRAINER', 'EXAMINER']}
     )
     examinateur = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.PROTECT,
         related_name="examinations",
-        limit_choices_to={'role': 'EXAMINER'}
+        limit_choices_to={'role__in': ['EXAMINER', 'INTERNAL_TRAINER', 'EXTERNAL_TRAINER']}
     )
     directeur_memoire = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -56,33 +56,49 @@ class Soutenance(models.Model):
         ]
 
     def clean(self):
-        """Règles métier IPNET — appelé par full_clean() avant chaque save."""
-        if not self.etudiant.is_eligible:
-            raise ValidationError("L'étudiant n'est pas éligible (UE non validées ou frais non payés).")
+        """Règles métier IPNET — appelé par full_clean() avant chaque save.
+        L'éligibilité stricte (UE, paiement, plagiat) est vérifiée dans
+        SoutenanceViewSet.perform_create pour laisser l'admin créer via Django admin.
+        """
 
+        # Conflit de salle — timedelta(hours=1) pour couvrir exactement la durée
         if self.salle and self.date_soutenance:
-            start = self.date_soutenance - timedelta(minutes=59)
-            end   = self.date_soutenance + timedelta(minutes=59)
+            debut_fenetre = self.date_soutenance - timedelta(hours=1)
+            fin_fenetre   = self.date_soutenance + timedelta(hours=1)
             conflit = Soutenance.objects.filter(
-                salle=self.salle, date_soutenance__range=(start, end)
+                salle=self.salle,
+                date_soutenance__range=(debut_fenetre, fin_fenetre)
             ).exclude(id=self.id)
             if conflit.exists():
-                raise ValidationError(f"La salle {self.salle.nom} est déjà occupée sur ce créneau.")
+                raise ValidationError(
+                    f"La salle {self.salle.nom} est déjà occupée sur ce créneau. "
+                    f"Les soutenances durent 1 heure."
+                )
 
-        if self.etudiant.filiere and self.etudiant.filiere.niveau == 'MASTER':
+        # Règle 2 docteurs pour les Masters
+        filiere = self.etudiant.filiere_effective
+        if filiere and filiere.niveau == 'MASTER':
             if not getattr(self.president, 'is_doctor', False):
-                raise ValidationError("Le Président du jury doit être Docteur pour un Master.")
+                raise ValidationError(
+                    "Le Président du jury doit être Docteur pour une soutenance de Master."
+                )
             if not getattr(self.examinateur, 'is_doctor', False):
-                raise ValidationError("L'Examinateur doit être Docteur pour un Master.")
+                raise ValidationError(
+                    "L'Examinateur doit être Docteur pour une soutenance de Master."
+                )
 
+        # Indisponibilités membres du jury
         for membre in [self.president, self.examinateur, self.directeur_memoire]:
             if membre and Indisponibilite.objects.filter(
                 utilisateur=membre,
                 date_debut__lt=self.date_soutenance,
                 date_fin__gt=self.date_soutenance,
             ).exists():
-                raise ValidationError(f"{membre.get_full_name()} est indisponible à cette date.")
+                raise ValidationError(
+                    f"{membre.get_full_name()} est indisponible à cette date."
+                )
 
+        # Indisponibilité salle
         if self.salle and Indisponibilite.objects.filter(
             salle=self.salle,
             date_debut__lt=self.date_soutenance,

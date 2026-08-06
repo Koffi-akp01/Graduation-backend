@@ -19,10 +19,20 @@ class IsRecouvrement(permissions.BasePermission):
         return request.user.is_authenticated and request.user.role == 'SERVICE_RECOUVREMENT'
 
 
-class IsDirectionAcademique(permissions.BasePermission):
-    """Acces reserve a la Direction Academique"""
+class IsSystemAdmin(permissions.BasePermission):
+    """Acces reserve aux administrateurs systeme (super-utilisateurs techniques)"""
     def has_permission(self, request, view):
-        return request.user.is_authenticated and request.user.role == 'ADMIN_ACADEMIC'
+        return request.user.is_authenticated and (
+            request.user.role == 'SYSADMIN' or request.user.is_superuser
+        )
+
+
+class IsDirectionAcademique(permissions.BasePermission):
+    """Acces reserve a la Direction Academique (ou a un administrateur systeme)"""
+    def has_permission(self, request, view):
+        return request.user.is_authenticated and (
+            request.user.role in ('ADMIN_ACADEMIC', 'SYSADMIN') or request.user.is_superuser
+        )
 
 
 class IsChargeOrganisation(permissions.BasePermission):
@@ -45,7 +55,7 @@ class IsDirectionOrOrganisation(permissions.BasePermission):
     def has_permission(self, request, view):
         return (
             request.user.is_authenticated and
-            request.user.role in ['ADMIN_ACADEMIC', 'CHARGE_ORGANISATION']
+            request.user.role in ['ADMIN_ACADEMIC', 'CHARGE_ORGANISATION', 'SYSADMIN']
         )
 
 
@@ -54,5 +64,5 @@ class IsRecouvrementOrAdmin(permissions.BasePermission):
     def has_permission(self, request, view):
         return (
             request.user.is_authenticated and
-            request.user.role in ['SERVICE_RECOUVREMENT', 'ADMIN_ACADEMIC']
+            request.user.role in ['SERVICE_RECOUVREMENT', 'ADMIN_ACADEMIC', 'SYSADMIN']
         )

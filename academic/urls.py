@@ -3,7 +3,9 @@ from django.urls import path
 from .admin_views import AdminGlobalStatsView, AdminAuditLogsView, AdminUsersListView, AdminCreateUserView, AdminToggleUserView
 from .views import (
     AnalyserDocumentView,
+    AssignerExaminateurView,
     DecisionDocumentView,
+    DirecteursAvecEtudiantsView,
     EtudiantsListView,
     SuiviMemoireView,
     SuiviSoumettreView,
@@ -30,6 +32,7 @@ from .views import (
     EtudiantProfileView,
     EtudiantSoutenanceView,
     FiliereListView,
+    HistoriqueDocumentView,
     ListeDocumentsAnalysableView,
     MessageListCreateView,
     MessagesRecusView,
@@ -55,11 +58,12 @@ from .views import (
 
 urlpatterns = [
     # ── Thèmes (/api/themes/…) ──────────────────────────────────────────
-    path('themes/',                          ThemeListCreateView.as_view(),     name='theme-list-create'),
-    path('themes/me/',                       ThemeMeView.as_view(),             name='theme-me'),
-    path('themes/dossiers_examen/',          ThemeDossiersExamenView.as_view(), name='themes-dossiers-examen'),
-    path('themes/<int:pk>/',                 ThemeDetailUpdateView.as_view(),   name='theme-detail-update'),
-    path('themes/<int:theme_id>/verifier/',  VerifierThemeView.as_view(),       name='theme-verifier'),
+    path('themes/',                                      ThemeListCreateView.as_view(),       name='theme-list-create'),
+    path('themes/me/',                                   ThemeMeView.as_view(),               name='theme-me'),
+    path('themes/dossiers_examen/',                      ThemeDossiersExamenView.as_view(),   name='themes-dossiers-examen'),
+    path('themes/<int:pk>/',                             ThemeDetailUpdateView.as_view(),     name='theme-detail-update'),
+    path('themes/<int:pk>/assigner-examinateur/',        AssignerExaminateurView.as_view(),   name='theme-assigner-examinateur'),
+    path('themes/<int:theme_id>/verifier/',              VerifierThemeView.as_view(),         name='theme-verifier'),
 
     # ── Espace étudiant (/api/etudiant/…) ───────────────────────────────
     path('etudiant/profile/',          EtudiantProfileView.as_view(),        name='etudiant-profile'),
@@ -82,8 +86,9 @@ urlpatterns = [
     path('etudiants/<int:etudiant_id>/ue-manquantes/', UEManquantesView.as_view(),     name='ue-manquantes'),
 
     # ── Directeurs (/api/directeurs/…) ──────────────────────────────────
-    path('directeurs/',                              DirecteursDisponiblesView.as_view(),   name='directeurs-list'),
-    path('etudiants/directeur/mes-etudiants/',       DirecteurMesEtudiantsView.as_view(),   name='directeur-mes-etudiants'),
+    path('directeurs/',                              DirecteursDisponiblesView.as_view(),     name='directeurs-list'),
+    path('directeurs/avec-etudiants/',               DirecteursAvecEtudiantsView.as_view(),   name='directeurs-avec-etudiants'),
+    path('etudiants/directeur/mes-etudiants/',       DirecteurMesEtudiantsView.as_view(),     name='directeur-mes-etudiants'),
 
     # ── Affectations directeur (/api/affectations/…) ────────────────────
     path('affectations/',           AffectationListCreateView.as_view(), name='affectation-list-create'),
@@ -126,6 +131,7 @@ urlpatterns = [
     path('documents/analysables/',           ListeDocumentsAnalysableView.as_view(), name='documents-analysables'),
     path('documents/<int:doc_id>/analyser/',  AnalyserDocumentView.as_view(),  name='document-analyser'),
     path('documents/<int:doc_id>/decision/',  DecisionDocumentView.as_view(),  name='document-decision'),
+    path('documents/<int:doc_id>/historique/', HistoriqueDocumentView.as_view(), name='document-historique'),
 
     # ── Notes & Rattrapages — Service Examen (/api/examen/…) ────────────
     path('examen/etudiants/<int:etudiant_id>/notes/', ExamenNotesEtudiantView.as_view(), name='examen-notes-get'),

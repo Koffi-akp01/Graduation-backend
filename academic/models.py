@@ -74,33 +74,79 @@ class StudentProfile(models.Model):
 
     @property
     def is_eligible(self):
-        """Verifie si l'etudiant remplit toutes les conditions IPNET pour soutenir."""
+        """
+        Vérifie toutes les conditions d'éligibilité à la soutenance.
+        Règles métier IPNET :
+          1. Toutes les UE de la filière validées
+          2. Frais de soutenance payés
+          3. Thème validé par la direction ET vérifié anti-plagiat + IA
+          4. Directeur de mémoire accepté
+        """
+        # 1. UE
         f = self.filiere_effective
-        total_ue_filiere = UniteEnseignement.objects.filter(filiere=f).count() if f else 0
-        ues_validees_count = self.ue_validees.count()
-
-        if ues_validees_count < total_ue_filiere:
+        total_ue = UniteEnseignement.objects.filter(filiere=f).count() if f else 0
+        if self.ue_validees.count() < total_ue:
             return False
 
+        # 2. Paiement
         if not self.has_paid_fees:
+            return False
+
+        # 3. Thème validé + plagiat vérifié
+        theme = ThemeSoutenance.objects.filter(
+            etudiant=self, statut='VALIDATED'
+        ).first()
+        if not theme:
+            return False
+        if not (theme.verifie_plagiat and theme.verifie_ia):
+            return False
+
+        # 4. Directeur accepté
+        if not AffectationDirecteur.objects.filter(
+            etudiant=self, statut='ACCEPTE'
+        ).exists():
             return False
 
         return True
 
     def verifier_conformite_dossier(self):
+        """
+        Retourne la liste des erreurs bloquant la soutenance.
+        Utilisé dans SoutenanceViewSet.perform_create() et
+        l'algorithme de planification automatique.
+        """
         erreurs = []
 
+        # 1. UE
         f = self.filiere_effective
-        total_ue_requises = UniteEnseignement.objects.filter(filiere=f).count() if f else 0
-        if self.ue_validees.count() < total_ue_requises:
-            erreurs.append("Toutes les UE ne sont pas validees.")
+        total_ue = UniteEnseignement.objects.filter(filiere=f).count() if f else 0
+        if self.ue_validees.count() < total_ue:
+            erreurs.append(
+                f"Toutes les UE ne sont pas validées "
+                f"({self.ue_validees.count()}/{total_ue})."
+            )
 
+        # 2. Paiement
         if not self.has_paid_fees:
-            erreurs.append("Frais de soutenance non soldes.")
+            erreurs.append("Frais de soutenance non soldés.")
 
-        theme = ThemeSoutenance.objects.filter(etudiant=self, statut='VALIDATED').first()
+        # 3. Thème
+        theme = ThemeSoutenance.objects.filter(
+            etudiant=self, statut='VALIDATED'
+        ).first()
         if not theme:
-            erreurs.append("Theme non valide par la direction.")
+            erreurs.append("Thème non validé par la direction académique.")
+        else:
+            if not theme.verifie_plagiat:
+                erreurs.append("Vérification anti-plagiat non effectuée.")
+            if not theme.verifie_ia:
+                erreurs.append("Vérification anti-IA non effectuée.")
+
+        # 4. Directeur accepté
+        if not AffectationDirecteur.objects.filter(
+            etudiant=self, statut='ACCEPTE'
+        ).exists():
+            erreurs.append("Aucun directeur de mémoire accepté.")
 
         return erreurs
 
@@ -110,9 +156,10 @@ class StudentProfile(models.Model):
 
 class ThemeSoutenance(models.Model):
     STATUS_CHOICES = [
-        ('PENDING', 'En attente'),
+        ('PENDING',   'En attente'),
         ('VALIDATED', 'Valide (OK)'),
-        ('REJECTED', 'Rejete/A modifier'),
+        ('REJECTED',  'Rejete/A modifier'),
+        ('BLOCKED',   'Bloqué — non conforme'),
     ]
 
     etudiant = models.ForeignKey(StudentProfile, on_delete=models.CASCADE)
@@ -124,7 +171,7 @@ class ThemeSoutenance(models.Model):
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
         null=True, blank=True,
-        limit_choices_to={'role': 'EXAMINER'},
+        limit_choices_to={'role__in': ['INTERNAL_TRAINER', 'EXTERNAL_TRAINER', 'EXAMINER']},
         related_name="themes_to_review"
     )
 
@@ -141,7 +188,7 @@ class ThemeSoutenance(models.Model):
         on_delete=models.SET_NULL,
         null=True,
         blank=True,
-        limit_choices_to={'role__in': ['CHEF_SERVICE_EXAM', 'ADMIN_ACADEMIC']},
+        limit_choices_to={'role__in': ['CHEF_SERVICE_EXAM', 'ADMIN_ACADEMIC', 'SYSADMIN']},
         related_name="verifications_effectuees"
     )
     rapport_verification = models.FileField(upload_to='verifications/%Y/%m/', null=True, blank=True)
@@ -196,7 +243,7 @@ class AffectationDirecteur(models.Model):
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL, null=True, blank=True,
         related_name='decisions_affectation',
-        limit_choices_to={'role': 'ADMIN_ACADEMIC'},
+        limit_choices_to={'role__in': ['ADMIN_ACADEMIC', 'SYSADMIN']},
     )
     motif_refus         = models.TextField(blank=True, null=True)
     motif_reattribution = models.TextField(blank=True, default='')

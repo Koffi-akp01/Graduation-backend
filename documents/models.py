@@ -117,11 +117,20 @@ def _gen_code_archive():
     return f'ARCH-{year}-{last + 1:04d}'
 
 
+def _gen_numero_registre():
+    """Génère un numéro de registre électronique unique REG-YYYY-NNNN."""
+    from django.utils import timezone
+    year = timezone.now().year
+    last = ArchiveDossier.objects.filter(numero_registre__startswith=f'REG-{year}-').count()
+    return f'REG-{year}-{last + 1:04d}'
+
+
 class ArchiveDossier(models.Model):
     STATUT_CHOICES = [
-        ('EN_ATTENTE',  'En attente de signatures'),
-        ('PV_PARTIEL',  'PV partiellement signé'),
-        ('ARCHIVE',     'Archivé — dossier clos'),
+        ('EN_ATTENTE',    'En attente de signatures'),
+        ('PV_PARTIEL',    'PV partiellement signé'),
+        ('EN_VALIDATION', 'Signé par le jury — en attente de validation Service Examen'),
+        ('ARCHIVE',       'Validé et enregistré — dossier clos'),
     ]
 
     etudiant      = models.OneToOneField(
@@ -138,9 +147,10 @@ class ArchiveDossier(models.Model):
                                      verbose_name="PV signé (PDF)")
 
     # Signatures du PV
-    pv_signe_president   = models.BooleanField(default=False, verbose_name="Signé — Président jury")
-    pv_signe_examinateur = models.BooleanField(default=False, verbose_name="Signé — Examinateur")
-    pv_signe_directeur   = models.BooleanField(default=False, verbose_name="Signé — Directeur mémoire")
+    pv_signe_president           = models.BooleanField(default=False, verbose_name="Signé — Président jury")
+    pv_signe_examinateur         = models.BooleanField(default=False, verbose_name="Signé — Examinateur")
+    pv_signe_directeur           = models.BooleanField(default=False, verbose_name="Signé — Directeur mémoire")
+    pv_signe_directeur_academique = models.BooleanField(default=False, verbose_name="Signé — Visa Directeur académique")
 
     # Résultats soutenance
     note_finale = models.FloatField(null=True, blank=True)
@@ -148,6 +158,55 @@ class ArchiveDossier(models.Model):
 
     statut      = models.CharField(max_length=20, choices=STATUT_CHOICES, default='EN_ATTENTE')
     commentaire = models.TextField(blank=True, null=True)
+
+    # ══ Champs du formulaire officiel « Rapport de soutenance » ══════════
+    specialite       = models.CharField(max_length=100, blank=True, default='')
+    promotion        = models.CharField(max_length=50,  blank=True, default='')
+    ville_soutenance = models.CharField(max_length=100, default='Lomé')
+
+    # Grade / établissement d'appartenance de chaque membre du jury
+    president_grade           = models.CharField(max_length=100, blank=True, default='')
+    president_etablissement   = models.CharField(max_length=150, blank=True, default='')
+    examinateur_grade         = models.CharField(max_length=100, blank=True, default='')
+    examinateur_etablissement = models.CharField(max_length=150, blank=True, default='')
+    # Le formulaire officiel prévoit 2 lignes "Membre du Jury" ; le système ne
+    # suit qu'un seul examinateur (soutenance.examinateur) — ce champ couvre
+    # le second membre, saisi librement s'il y a lieu.
+    membre2_nom            = models.CharField(max_length=150, blank=True, default='')
+    membre2_grade          = models.CharField(max_length=100, blank=True, default='')
+    membre2_etablissement  = models.CharField(max_length=150, blank=True, default='')
+    directeur_grade         = models.CharField(max_length=100, blank=True, default='')
+    directeur_etablissement = models.CharField(max_length=150, blank=True, default='')
+
+    # Évaluation générale du jury
+    NIVEAU_SCIENTIFIQUE_CHOICES = [
+        ('EXCEPTIONNEL', 'Exceptionnel'),
+        ('TRES_BON',     'Très bon'),
+        ('BON',          'Bon'),
+        ('SATISFAISANT', 'Satisfaisant'),
+    ]
+    digne_memoire        = models.BooleanField(null=True, blank=True, verbose_name="Digne d'un mémoire")
+    niveau_scientifique  = models.CharField(max_length=20, choices=NIVEAU_SCIENTIFIQUE_CHOICES, blank=True, default='')
+    rapport_scientifique = models.TextField(blank=True, default='', verbose_name="Rapport scientifique du jury")
+
+    DECISION_CHOICES = [('ACCEPTE', 'Accepté'), ('REJETE', 'Rejeté')]
+    decision_jury = models.CharField(max_length=10, choices=DECISION_CHOICES, blank=True, default='')
+
+    # ══ Validation Service Examen + Registre (électronique + manuel) ══════
+    valide_service_examen  = models.BooleanField(default=False, verbose_name="Validé par le Service Examen")
+    valide_par_examen      = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
+        null=True, blank=True, related_name='pv_valides_examen'
+    )
+    date_validation_examen = models.DateTimeField(null=True, blank=True)
+
+    numero_registre        = models.CharField(max_length=30, unique=True, null=True, blank=True,
+                                               verbose_name="N° au registre électronique")
+    date_enregistrement    = models.DateTimeField(null=True, blank=True)
+    # Référence du registre papier tenu en parallèle par le Service Examen,
+    # saisie manuellement au moment de la validation.
+    numero_registre_manuel = models.CharField(max_length=50, blank=True, default='',
+                                               verbose_name="N° au registre manuel (papier)")
 
     archive_par    = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
@@ -161,14 +220,19 @@ class ArchiveDossier(models.Model):
         verbose_name_plural = "Archives Dossiers"
         ordering            = ['-date_archivage']
 
+    @property
+    def jury_signatures_completes(self):
+        return self.pv_signe_president and self.pv_signe_examinateur and self.pv_signe_directeur
+
     def _update_statut(self):
-        sigs = [self.pv_signe_president, self.pv_signe_examinateur, self.pv_signe_directeur]
-        if all(sigs):
+        if self.valide_service_examen:
             self.statut = 'ARCHIVE'
             if not self.date_cloture:
                 from django.utils import timezone
                 self.date_cloture = timezone.now()
-        elif any(sigs):
+        elif self.jury_signatures_completes:
+            self.statut = 'EN_VALIDATION'
+        elif any([self.pv_signe_president, self.pv_signe_examinateur, self.pv_signe_directeur]):
             self.statut = 'PV_PARTIEL'
         else:
             self.statut = 'EN_ATTENTE'
@@ -181,10 +245,44 @@ class ArchiveDossier(models.Model):
 
     @property
     def nb_signatures(self):
-        return sum([self.pv_signe_president, self.pv_signe_examinateur, self.pv_signe_directeur])
+        return sum([
+            self.pv_signe_president, self.pv_signe_examinateur,
+            self.pv_signe_directeur, self.pv_signe_directeur_academique,
+        ])
 
     def __str__(self):
         return f"[{self.code_archive}] {self.etudiant.user.get_full_name()}"
+
+
+class SignaturePV(models.Model):
+    """
+    Signature électronique individuelle d'un PV : le signataire confirme son
+    mot de passe de compte, ce qui génère un code de vérification horodaté
+    prouvant son identité — consultable via /api/archives/verifier/<code>/.
+    """
+    ROLE_CHOICES = [
+        ('PRESIDENT',            'Président du jury'),
+        ('EXAMINATEUR',          'Membre du jury (examinateur)'),
+        ('DIRECTEUR',            'Directeur de mémoire'),
+        ('DIRECTEUR_ACADEMIQUE', 'Directeur académique (visa)'),
+    ]
+
+    archive           = models.ForeignKey(ArchiveDossier, on_delete=models.CASCADE, related_name='signatures')
+    role              = models.CharField(max_length=25, choices=ROLE_CHOICES)
+    signataire        = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='signatures_pv'
+    )
+    code_verification = models.CharField(max_length=20, unique=True)
+    date_signature    = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name        = "Signature PV"
+        verbose_name_plural = "Signatures PV"
+        unique_together     = [('archive', 'role')]
+        ordering            = ['role']
+
+    def __str__(self):
+        return f"{self.get_role_display()} — {self.signataire} — {self.code_verification}"
 
 
 class LogEntry(models.Model):

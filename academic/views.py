@@ -23,7 +23,7 @@ from .serializers import (
 from .ai_detection import extract_text, analyse_ai, analyse_plagiat
 
 _ANALYSE_ROLES = (
-    'ADMIN_ACADEMIC', 'CHEF_SERVICE_EXAM',
+    'ADMIN_ACADEMIC', 'SYSADMIN', 'CHEF_SERVICE_EXAM',
     'EXAMINER', 'INTERNAL_TRAINER', 'EXTERNAL_TRAINER',
 )
 
@@ -52,7 +52,7 @@ class ThemeListCreateView(APIView):
 
     def get(self, request):
         role = request.user.role
-        if role in ('ADMIN_ACADEMIC', 'CHEF_SERVICE_EXAM', 'INTERNAL_TRAINER', 'EXTERNAL_TRAINER'):
+        if role in ('ADMIN_ACADEMIC', 'SYSADMIN', 'CHEF_SERVICE_EXAM', 'INTERNAL_TRAINER', 'EXTERNAL_TRAINER'):
             qs = ThemeSoutenance.objects.all().order_by('-date_soumission')
         elif role == 'STUDENT':
             student = get_student_or_none(request.user)
@@ -68,7 +68,7 @@ class ThemeListCreateView(APIView):
         if role == 'STUDENT':
             return Response({'detail': 'Les étudiants ne peuvent pas proposer de thème directement.'}, status=403)
 
-        allowed = ('ADMIN_ACADEMIC', 'INTERNAL_TRAINER', 'EXTERNAL_TRAINER')
+        allowed = ('ADMIN_ACADEMIC', 'SYSADMIN', 'INTERNAL_TRAINER', 'EXTERNAL_TRAINER')
         if role not in allowed:
             return Response({'detail': 'Non autorisé.'}, status=403)
 
@@ -130,7 +130,7 @@ class VerifierThemeView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request, theme_id):
-        if request.user.role not in ('CHEF_SERVICE_EXAM', 'ADMIN_ACADEMIC'):
+        if request.user.role not in ('CHEF_SERVICE_EXAM', 'ADMIN_ACADEMIC', 'SYSADMIN'):
             return Response({'error': 'Non autorisé.'}, status=403)
         try:
             theme = ThemeSoutenance.objects.get(id=theme_id)
@@ -161,7 +161,7 @@ class EtudiantsListView(APIView):
     """GET /api/etudiants/ — liste tous les étudiants avec leur avancement."""
     permission_classes = [permissions.IsAuthenticated]
 
-    _ALLOWED = ('ADMIN_ACADEMIC', 'CHEF_SERVICE_EXAM', 'INTERNAL_TRAINER', 'EXTERNAL_TRAINER')
+    _ALLOWED = ('ADMIN_ACADEMIC', 'SYSADMIN', 'CHEF_SERVICE_EXAM', 'INTERNAL_TRAINER', 'EXTERNAL_TRAINER')
 
     def get(self, request):
         if request.user.role not in self._ALLOWED:
@@ -401,7 +401,7 @@ class EtudiantSoutenanceView(APIView):
 # ══════════════════════════════════════════════════════════════════════════
 
 # Rôles qui ont un accès global (direction + service examen)
-_GLOBAL_ANALYSE_ROLES = ('ADMIN_ACADEMIC', 'CHEF_SERVICE_EXAM')
+_GLOBAL_ANALYSE_ROLES = ('ADMIN_ACADEMIC', 'SYSADMIN', 'CHEF_SERVICE_EXAM')
 
 def _peut_acceder_document(user, doc):
     """
@@ -604,6 +604,44 @@ class DecisionDocumentView(APIView):
         })
 
 
+class HistoriqueDocumentView(APIView):
+    """
+    GET /api/documents/<doc_id>/historique/
+    Trace complète des actions effectuées sur un document (dépôt, analyse,
+    validation, rejet). Garantit l'accès permanent aux traces de décision,
+    y compris pour l'étudiant propriétaire du document.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request, doc_id):
+        from documents.models import Document, LogEntry
+        try:
+            doc = Document.objects.get(id=doc_id)
+        except Document.DoesNotExist:
+            return Response({'detail': 'Document non trouvé.'}, status=404)
+
+        est_proprietaire = bool(doc.etudiant and doc.etudiant.user_id == request.user.id)
+        if not est_proprietaire and not _peut_acceder_document(request.user, doc):
+            return Response({'detail': 'Accès refusé.'}, status=403)
+
+        logs = LogEntry.objects.filter(
+            objet_type='Document', objet_id=doc.id
+        ).select_related('utilisateur').order_by('-date_heure')
+
+        data = [
+            {
+                'id':           log.id,
+                'utilisateur':  (log.utilisateur.get_full_name() or log.utilisateur.username) if log.utilisateur else 'Système',
+                'action':       log.action,
+                'action_label': log.get_action_display(),
+                'details':      log.details,
+                'date':         log.date_heure.isoformat(),
+            }
+            for log in logs
+        ]
+        return Response(data)
+
+
 class ListeDocumentsAnalysableView(APIView):
     """
     GET /api/documents/analysables/
@@ -631,6 +669,10 @@ class ListeDocumentsAnalysableView(APIView):
                 taille = doc.fichier.size
             except Exception:
                 taille = 0
+            try:
+                url = request.build_absolute_uri(doc.fichier.url)
+            except Exception:
+                url = None
             result.append({
                 'id':          doc.id,
                 'version':     doc.version,
@@ -639,6 +681,7 @@ class ListeDocumentsAnalysableView(APIView):
                 'titre':       theme.titre if theme else f'Mémoire #{doc.id}',
                 'etudiant':    str(doc.etudiant.user.get_full_name()) if doc.etudiant else '—',
                 'statut':      'valide' if doc.est_valide else ('rejete' if doc.est_rejete else 'en_attente'),
+                'url':         url,
             })
         return Response(result)
 
@@ -652,7 +695,7 @@ class ThemeDetailUpdateView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def patch(self, request, pk):
-        _ALLOWED = ('ADMIN_ACADEMIC', 'CHEF_SERVICE_EXAM', 'INTERNAL_TRAINER', 'EXTERNAL_TRAINER')
+        _ALLOWED = ('ADMIN_ACADEMIC', 'SYSADMIN', 'CHEF_SERVICE_EXAM', 'INTERNAL_TRAINER', 'EXTERNAL_TRAINER')
         if request.user.role not in _ALLOWED:
             return Response({'detail': 'Non autorisé.'}, status=403)
         try:
@@ -683,21 +726,52 @@ class ThemeDetailUpdateView(APIView):
         ).first()
 
         if nouveau_statut == 'VALIDATED':
-            Notification.objects.create(
-                destinataire=theme.etudiant.user,
-                titre='Thème validé',
-                message=f'Votre thème "{theme.titre}" a été validé. Vous pouvez déposer votre mémoire.',
-                type_notif='THEME',
-                lien='/etudiant/memoire',
-            )
-            if affectation:
+            from documents.models import Document as DocModel
+            a_memoire = DocModel.objects.filter(
+                etudiant=theme.etudiant, type_document='memoire'
+            ).exists()
+
+            if a_memoire:
+                # Contexte : validation du dossier de soutenance complet
                 Notification.objects.create(
-                    destinataire=affectation.directeur,
-                    titre=f"Thème validé — {theme.etudiant.user.get_full_name()}",
-                    message=f'Vous avez validé le thème "{theme.titre}". Votre étudiant peut maintenant déposer son mémoire.',
+                    destinataire=theme.etudiant.user,
+                    titre='Dossier validé — Éligible à la soutenance',
+                    message=(
+                        f'Votre dossier pour le thème "{theme.titre}" a été validé par le Service Examen. '
+                        'Toutes les conditions sont remplies (UE, frais, vérification IA). '
+                        'Vous êtes éligible à la soutenance — la planification va débuter.'
+                    ),
                     type_notif='THEME',
-                    lien='/directeur/suivi',
+                    lien='/etudiant/soutenance',
                 )
+                if affectation:
+                    Notification.objects.create(
+                        destinataire=affectation.directeur,
+                        titre=f"Dossier validé — {theme.etudiant.user.get_full_name()}",
+                        message=(
+                            f'Le dossier de votre étudiant pour le thème "{theme.titre}" est conforme. '
+                            'La soutenance peut être planifiée.'
+                        ),
+                        type_notif='THEME',
+                        lien='/directeur/suivi',
+                    )
+            else:
+                # Contexte : première validation de thème (avant dépôt mémoire)
+                Notification.objects.create(
+                    destinataire=theme.etudiant.user,
+                    titre='Thème validé',
+                    message=f'Votre thème "{theme.titre}" a été validé. Vous pouvez déposer votre mémoire.',
+                    type_notif='THEME',
+                    lien='/etudiant/memoire',
+                )
+                if affectation:
+                    Notification.objects.create(
+                        destinataire=affectation.directeur,
+                        titre=f"Thème validé — {theme.etudiant.user.get_full_name()}",
+                        message=f'Vous avez validé le thème "{theme.titre}". Votre étudiant peut maintenant déposer son mémoire.',
+                        type_notif='THEME',
+                        lien='/directeur/suivi',
+                    )
 
         elif nouveau_statut == 'REJECTED':
             Notification.objects.create(
@@ -722,6 +796,48 @@ class ThemeDetailUpdateView(APIView):
                     lien=f'/chat/{affectation.id}' if affectation else '/directeur/suivi',
                 )
 
+        elif nouveau_statut == 'BLOCKED':
+            # Calcul automatique des problèmes détectés
+            etudiant = theme.etudiant
+            problemes = []
+            f_eff = etudiant.filiere_effective
+            ue_total    = UniteEnseignement.objects.filter(filiere=f_eff).count() if f_eff else 0
+            ue_validees = etudiant.ue_validees.count()
+            if ue_total > 0 and ue_validees < ue_total:
+                problemes.append(f"UE incomplètes ({ue_validees}/{ue_total} validées)")
+            if not etudiant.has_paid_fees:
+                problemes.append("Frais de soutenance non réglés")
+
+            # Motif fourni manuellement par le SE (peut compléter la liste auto)
+            if remarques:
+                problemes.append(remarques)
+
+            liste_pb = " ; ".join(problemes) if problemes else (remarques or "Non-conformité détectée")
+
+            Notification.objects.create(
+                destinataire=theme.etudiant.user,
+                titre='Dossier bloqué — régularisation requise',
+                message=(
+                    f'Votre dossier "{theme.titre}" a été bloqué par le Service Examen. '
+                    f'Motif(s) : {liste_pb}. '
+                    'Veuillez régulariser votre situation (paiement, UE manquantes, correction du mémoire) '
+                    'puis contactez le Service Examen pour réactivation.'
+                ),
+                type_notif='THEME',
+                lien='/etudiant/dossier',
+            )
+            if affectation:
+                Notification.objects.create(
+                    destinataire=affectation.directeur,
+                    titre=f"Dossier bloqué — {theme.etudiant.user.get_full_name()}",
+                    message=(
+                        f'Le dossier de votre étudiant ({theme.titre}) a été bloqué. '
+                        f'Problème(s) : {liste_pb}. Accompagnez-le dans la régularisation.'
+                    ),
+                    type_notif='THEME',
+                    lien='/directeur/suivi',
+                )
+
         return Response(ThemeSoutenanceSerializer(theme).data)
 
 
@@ -730,11 +846,13 @@ class ThemeDossiersExamenView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request):
-        if request.user.role not in ('CHEF_SERVICE_EXAM', 'ADMIN_ACADEMIC'):
+        if request.user.role not in ('CHEF_SERVICE_EXAM', 'ADMIN_ACADEMIC', 'SYSADMIN'):
             return Response({'detail': 'Non autorisé.'}, status=403)
 
+        from documents.models import Document
+
         themes = ThemeSoutenance.objects.select_related(
-            'etudiant__user', 'etudiant__filiere'
+            'etudiant__user', 'etudiant__filiere', 'examinateur_assigne'
         ).all().order_by('-date_soumission')
 
         result = []
@@ -757,23 +875,149 @@ class ThemeDossiersExamenView(APIView):
             else:
                 anti_ia = None
 
+            # Dernier document mémoire déposé
+            last_doc = Document.objects.filter(
+                etudiant=etudiant, type_document='memoire'
+            ).order_by('-version').first()
+
+            doc_nom = None
+            doc_url = None
+            doc_version = None
+            if last_doc and last_doc.fichier:
+                try:
+                    doc_url = request.build_absolute_uri(last_doc.fichier.url)
+                    doc_nom = last_doc.fichier.name.split('/')[-1]
+                    doc_version = last_doc.version
+                except Exception:
+                    pass
+
             result.append({
-                'id':               theme.id,
-                'etudiant_id':      etudiant.id,
-                'etudiant_nom':     f"{etudiant.user.first_name} {etudiant.user.last_name}".strip() or etudiant.user.username,
-                'matricule':        etudiant.matricule,
-                'filiere':          filiere_display,
-                'niveau':           niveau,
-                'titre_memoire':    theme.titre,
-                'statut':           theme.statut,
-                'ue':               f"{ue_validees}/{ue_total}",
-                'paiement':         'PAYE' if etudiant.has_paid_fees else 'NON_PAYE',
-                'anti_ia':          anti_ia,
-                'score_plagiat':    0,
-                'verifie_plagiat':  theme.verifie_plagiat,
-                'verifie_ia':       theme.verifie_ia,
+                'id':                     theme.id,
+                'etudiant_id':            etudiant.id,
+                'etudiant_nom':           f"{etudiant.user.first_name} {etudiant.user.last_name}".strip() or etudiant.user.username,
+                'matricule':              etudiant.matricule,
+                'filiere':                filiere_display,
+                'niveau':                 niveau,
+                'titre_memoire':          theme.titre,
+                'statut':                 theme.statut,
+                'ue':                     f"{ue_validees}/{ue_total}",
+                'ue_validees':            ue_validees,
+                'total_ue':               ue_total,
+                'paiement':               'PAYE' if etudiant.has_paid_fees else 'NON_PAYE',
+                'anti_ia':                anti_ia,
+                'score_plagiat':          0,
+                'verifie_plagiat':        theme.verifie_plagiat,
+                'verifie_ia':             theme.verifie_ia,
+                'examinateur_assigne_id':  theme.examinateur_assigne_id,
+                'examinateur_assigne_nom': (
+                    theme.examinateur_assigne.get_full_name()
+                    if theme.examinateur_assigne else None
+                ),
+                'document_nom':           doc_nom,
+                'document_url':           doc_url,
+                'document_version':       doc_version,
             })
         return Response(result)
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# ASSIGNER EXAMINATEUR AU THÈME
+# ══════════════════════════════════════════════════════════════════════════
+
+class AssignerExaminateurView(APIView):
+    """
+    PATCH /api/themes/<pk>/assigner-examinateur/
+    Service Examen ou Direction Académique assigne un examinateur à un thème.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def patch(self, request, pk):
+        if request.user.role not in ('CHEF_SERVICE_EXAM', 'ADMIN_ACADEMIC', 'SYSADMIN'):
+            return Response({'detail': 'Non autorisé.'}, status=403)
+
+        try:
+            theme = ThemeSoutenance.objects.select_related('etudiant__user').get(pk=pk)
+        except ThemeSoutenance.DoesNotExist:
+            return Response({'detail': 'Thème introuvable.'}, status=404)
+
+        examinateur_id = request.data.get('examinateur_id')
+        if not examinateur_id:
+            return Response({'detail': 'examinateur_id est requis.'}, status=400)
+
+        from accounts.models import User as AccountUser, Notification
+        try:
+            examinateur = AccountUser.objects.get(
+                pk=examinateur_id,
+                role__in=('INTERNAL_TRAINER', 'EXTERNAL_TRAINER', 'EXAMINER'),
+            )
+        except AccountUser.DoesNotExist:
+            return Response({'detail': 'Examinateur introuvable.'}, status=404)
+
+        theme.examinateur_assigne = examinateur
+        theme.save(update_fields=['examinateur_assigne'])
+
+        etudiant_nom = theme.etudiant.user.get_full_name() or theme.etudiant.user.username
+        Notification.objects.create(
+            destinataire=examinateur,
+            titre=f'[Assignation] Examinateur — {etudiant_nom}',
+            message=(
+                f"Vous avez été désigné comme examinateur pour le mémoire de {etudiant_nom} "
+                f"({theme.titre[:60]}). Veuillez procéder à l'analyse du document."
+            ),
+            type_notif='AFFECTATION',
+            lien='/analyse',
+        )
+
+        return Response({
+            'detail': f'{examinateur.get_full_name()} assigné comme examinateur.',
+            'examinateur_assigne_id':  examinateur.id,
+            'examinateur_assigne_nom': examinateur.get_full_name(),
+        })
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# DIRECTEURS AVEC LEURS ÉTUDIANTS — Service Examen / Direction
+# ══════════════════════════════════════════════════════════════════════════
+
+class DirecteursAvecEtudiantsView(APIView):
+    """
+    GET /api/directeurs/avec-etudiants/
+    Liste tous les directeurs de mémoire ayant au moins un étudiant affecté (ACCEPTE),
+    avec la liste de leurs étudiants.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        if request.user.role not in ('CHEF_SERVICE_EXAM', 'ADMIN_ACADEMIC', 'SYSADMIN', 'CHARGE_ORGANISATION'):
+            return Response({'detail': 'Non autorisé.'}, status=403)
+
+        affectations = AffectationDirecteur.objects.filter(
+            statut='ACCEPTE'
+        ).select_related('etudiant__user', 'directeur').order_by(
+            'directeur__last_name', 'directeur__first_name'
+        )
+
+        directeurs_map: dict = {}
+        for aff in affectations:
+            dir_id = aff.directeur.id
+            if dir_id not in directeurs_map:
+                directeurs_map[dir_id] = {
+                    'id':       dir_id,
+                    'nom':      aff.directeur.last_name,
+                    'prenom':   aff.directeur.first_name,
+                    'email':    aff.directeur.email,
+                    'role':     aff.directeur.role,
+                    'etudiants': [],
+                }
+            directeurs_map[dir_id]['etudiants'].append({
+                'id':             aff.etudiant.id,
+                'affectation_id': aff.id,
+                'nom':            aff.etudiant.user.last_name,
+                'prenom':         aff.etudiant.user.first_name,
+                'matricule':      aff.etudiant.matricule,
+            })
+
+        return Response(list(directeurs_map.values()))
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -864,7 +1108,7 @@ class UEManquantesView(APIView):
     """GET /api/etudiants/<etudiant_id>/ue-manquantes/"""
     permission_classes = [permissions.IsAuthenticated]
 
-    _ALLOWED = ('ADMIN_ACADEMIC', 'CHEF_SERVICE_EXAM', 'INTERNAL_TRAINER', 'EXTERNAL_TRAINER')
+    _ALLOWED = ('ADMIN_ACADEMIC', 'SYSADMIN', 'CHEF_SERVICE_EXAM', 'INTERNAL_TRAINER', 'EXTERNAL_TRAINER')
 
     def get(self, request, etudiant_id):
         if request.user.role not in self._ALLOWED and not (
@@ -903,7 +1147,7 @@ class NoteEtudiantListView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request, etudiant_id):
-        _ALLOWED = ('ADMIN_ACADEMIC', 'CHEF_SERVICE_EXAM', 'INTERNAL_TRAINER', 'EXTERNAL_TRAINER')
+        _ALLOWED = ('ADMIN_ACADEMIC', 'SYSADMIN', 'CHEF_SERVICE_EXAM', 'INTERNAL_TRAINER', 'EXTERNAL_TRAINER')
         if request.user.role not in _ALLOWED and not (
             request.user.role == 'STUDENT' and
             StudentProfile.objects.filter(id=etudiant_id, user=request.user).exists()
@@ -914,7 +1158,7 @@ class NoteEtudiantListView(APIView):
         return Response(NoteEtudiantSerializer(notes, many=True).data)
 
     def post(self, request, etudiant_id):
-        if request.user.role not in ('CHEF_SERVICE_EXAM', 'ADMIN_ACADEMIC'):
+        if request.user.role not in ('CHEF_SERVICE_EXAM', 'ADMIN_ACADEMIC', 'SYSADMIN'):
             return Response({'detail': 'Non autorisé.'}, status=403)
 
         try:
@@ -1013,7 +1257,7 @@ class AffectationListCreateView(APIView):
 
     def get(self, request):
         role = request.user.role
-        if role == 'ADMIN_ACADEMIC':
+        if role in ('ADMIN_ACADEMIC', 'SYSADMIN'):
             qs = AffectationDirecteur.objects.select_related(
                 'etudiant__user', 'directeur', 'decide_par'
             ).all()
@@ -1050,7 +1294,7 @@ class AffectationListCreateView(APIView):
         etudiant_nom = request.user.get_full_name() or request.user.username
         directeur_nom = affectation.directeur.get_full_name() or affectation.directeur.username
 
-        for admin in AccountUser.objects.filter(role='ADMIN_ACADEMIC'):
+        for admin in AccountUser.objects.filter(role__in=['ADMIN_ACADEMIC', 'SYSADMIN']):
             Notification.objects.create(
                 destinataire=admin,
                 titre='Nouvelle demande de directeur',
@@ -1058,6 +1302,18 @@ class AffectationListCreateView(APIView):
                 type_notif='AFFECTATION',
                 lien='/direction/affectations',
             )
+
+        # Notifier le directeur demandé directement
+        Notification.objects.create(
+            destinataire=affectation.directeur,
+            titre=f'Demande de direction — {etudiant_nom}',
+            message=(
+                f"{etudiant_nom} vous a choisi comme directeur de mémoire. "
+                f"La demande est en attente de validation par la direction académique."
+            ),
+            type_notif='AFFECTATION',
+            lien='/directeur/suivi-memoire',
+        )
 
         return Response(AffectationDirecteurSerializer(affectation).data, status=201)
 
@@ -1082,7 +1338,7 @@ class AffectationDetailView(APIView):
         return Response(AffectationDirecteurSerializer(obj).data)
 
     def patch(self, request, pk):
-        if request.user.role != 'ADMIN_ACADEMIC':
+        if request.user.role not in ('ADMIN_ACADEMIC', 'SYSADMIN'):
             return Response({'detail': 'Non autorisé.'}, status=403)
         obj = self._get_obj(pk)
         if not obj:
@@ -1199,7 +1455,7 @@ class RattrapageListCreateView(APIView):
 
     def get(self, request):
         role = request.user.role
-        if role in ('CHEF_SERVICE_EXAM', 'ADMIN_ACADEMIC', 'SERVICE_RECOUVREMENT'):
+        if role in ('CHEF_SERVICE_EXAM', 'ADMIN_ACADEMIC', 'SYSADMIN', 'SERVICE_RECOUVREMENT'):
             qs = Rattrapage.objects.select_related('etudiant__user', 'ue').all()
         elif role == 'STUDENT':
             student = get_student_or_none(request.user)
@@ -1246,7 +1502,7 @@ class RattrapageDetailView(APIView):
             allowed_fields = {'date', 'salle', 'frais', 'statut', 'note_obtenue'}
         elif role == 'SERVICE_RECOUVREMENT':
             allowed_fields = {'valide_par_recouvrement'}
-        elif role == 'ADMIN_ACADEMIC':
+        elif role in ('ADMIN_ACADEMIC', 'SYSADMIN'):
             allowed_fields = set(RattrapageSerializer.Meta.fields) - {'id', 'date_creation'}
         else:
             return Response({'detail': 'Non autorisé.'}, status=403)
@@ -1326,7 +1582,7 @@ class SoutenanceAutorisationView(APIView):
     """GET /api/soutenance/verifier-autorisation/<etudiant_id>/"""
     permission_classes = [permissions.IsAuthenticated]
 
-    _ALLOWED = ('ADMIN_ACADEMIC', 'CHEF_SERVICE_EXAM', 'SERVICE_RECOUVREMENT')
+    _ALLOWED = ('ADMIN_ACADEMIC', 'SYSADMIN', 'CHEF_SERVICE_EXAM', 'SERVICE_RECOUVREMENT')
 
     def get(self, request, etudiant_id):
         if request.user.role not in self._ALLOWED and not (
@@ -1566,7 +1822,7 @@ class ExamenNotesEtudiantView(APIView):
     """
     permission_classes = [permissions.IsAuthenticated]
 
-    _ALLOWED = ('CHEF_SERVICE_EXAM', 'ADMIN_ACADEMIC')
+    _ALLOWED = ('CHEF_SERVICE_EXAM', 'ADMIN_ACADEMIC', 'SYSADMIN')
 
     def get(self, request, etudiant_id):
         if request.user.role not in self._ALLOWED:
@@ -1676,7 +1932,7 @@ class ExamenSaisirNotesView(APIView):
     """
     permission_classes = [permissions.IsAuthenticated]
 
-    _ALLOWED = ('CHEF_SERVICE_EXAM', 'ADMIN_ACADEMIC')
+    _ALLOWED = ('CHEF_SERVICE_EXAM', 'ADMIN_ACADEMIC', 'SYSADMIN')
 
     def post(self, request, etudiant_id):
         if request.user.role not in self._ALLOWED:
@@ -1820,7 +2076,7 @@ class RecouvrementPendingView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request):
-        if request.user.role not in ('SERVICE_RECOUVREMENT', 'ADMIN_ACADEMIC'):
+        if request.user.role not in ('SERVICE_RECOUVREMENT', 'ADMIN_ACADEMIC', 'SYSADMIN'):
             return Response({'detail': 'Non autorisé.'}, status=403)
 
         rattrapages = (
@@ -1867,7 +2123,7 @@ class RecouvrementEnvoyerFactureView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request, etudiant_id):
-        if request.user.role not in ('SERVICE_RECOUVREMENT', 'ADMIN_ACADEMIC'):
+        if request.user.role not in ('SERVICE_RECOUVREMENT', 'ADMIN_ACADEMIC', 'SYSADMIN'):
             return Response({'detail': 'Non autorisé.'}, status=403)
 
         try:
@@ -2077,7 +2333,7 @@ class SuiviRemarquerView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request, pk, etape_id):
-        if request.user.role not in ('INTERNAL_TRAINER', 'EXTERNAL_TRAINER', 'ADMIN_ACADEMIC'):
+        if request.user.role not in ('INTERNAL_TRAINER', 'EXTERNAL_TRAINER', 'ADMIN_ACADEMIC', 'SYSADMIN'):
             return Response({'detail': 'Réservé au directeur de mémoire.'}, status=403)
         try:
             aff = AffectationDirecteur.objects.get(pk=pk, directeur=request.user)
@@ -2124,7 +2380,7 @@ class SuiviValiderView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request, pk, etape_id):
-        if request.user.role not in ('INTERNAL_TRAINER', 'EXTERNAL_TRAINER', 'ADMIN_ACADEMIC'):
+        if request.user.role not in ('INTERNAL_TRAINER', 'EXTERNAL_TRAINER', 'ADMIN_ACADEMIC', 'SYSADMIN'):
             return Response({'detail': 'Réservé au directeur de mémoire.'}, status=403)
         try:
             aff = AffectationDirecteur.objects.get(pk=pk, directeur=request.user)
@@ -2187,7 +2443,7 @@ class SuiviResetEtapeView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request, pk, etape_id):
-        if request.user.role not in ('INTERNAL_TRAINER', 'EXTERNAL_TRAINER', 'ADMIN_ACADEMIC'):
+        if request.user.role not in ('INTERNAL_TRAINER', 'EXTERNAL_TRAINER', 'ADMIN_ACADEMIC', 'SYSADMIN'):
             return Response({'detail': 'Réservé au directeur de mémoire.'}, status=403)
         try:
             aff = AffectationDirecteur.objects.get(pk=pk, directeur=request.user)
@@ -2215,7 +2471,7 @@ class SuiviApercuPdfView(APIView):
 
     def get(self, request, pk, etape_id):
         role = request.user.role
-        if role not in ('INTERNAL_TRAINER', 'EXTERNAL_TRAINER', 'ADMIN_ACADEMIC'):
+        if role not in ('INTERNAL_TRAINER', 'EXTERNAL_TRAINER', 'ADMIN_ACADEMIC', 'SYSADMIN'):
             return HttpResponse(status=403)
         try:
             etape = SuiviMemoireEtape.objects.get(id=etape_id, affectation_id=pk)
@@ -2251,7 +2507,7 @@ class SuiviTelechargerWordView(APIView):
 
     def get(self, request, pk, etape_id):
         role = request.user.role
-        if role not in ('INTERNAL_TRAINER', 'EXTERNAL_TRAINER', 'ADMIN_ACADEMIC'):
+        if role not in ('INTERNAL_TRAINER', 'EXTERNAL_TRAINER', 'ADMIN_ACADEMIC', 'SYSADMIN'):
             return HttpResponse(status=403)
         try:
             etape = SuiviMemoireEtape.objects.get(id=etape_id, affectation_id=pk)
@@ -2281,7 +2537,7 @@ class SuiviDeposerCorrectionView(APIView):
 
     def post(self, request, pk, etape_id):
         role = request.user.role
-        if role not in ('INTERNAL_TRAINER', 'EXTERNAL_TRAINER', 'ADMIN_ACADEMIC'):
+        if role not in ('INTERNAL_TRAINER', 'EXTERNAL_TRAINER', 'ADMIN_ACADEMIC', 'SYSADMIN'):
             return Response({'detail': 'Non autorisé.'}, status=403)
         try:
             etape = SuiviMemoireEtape.objects.get(id=etape_id, affectation_id=pk)
@@ -2304,7 +2560,7 @@ class SuiviDeposerCorrectionView(APIView):
                 f'Votre directeur a déposé le document corrigé pour l\'étape '
                 f'« {etape.titre} ». Téléchargez-le depuis votre suivi mémoire.'
             ),
-            type_notif='SUIVI',
+            type_notif='MESSAGE',
             lien='/etudiant/suivi-memoire',
         )
 
@@ -2331,7 +2587,7 @@ class SuiviCorrectionPdfView(APIView):
             student = get_student_or_none(request.user)
             if not student or etape.affectation.etudiant != student:
                 return HttpResponse(status=403)
-        elif role not in ('INTERNAL_TRAINER', 'EXTERNAL_TRAINER', 'ADMIN_ACADEMIC'):
+        elif role not in ('INTERNAL_TRAINER', 'EXTERNAL_TRAINER', 'ADMIN_ACADEMIC', 'SYSADMIN'):
             return HttpResponse(status=403)
 
         if not etape.fichier_correction:

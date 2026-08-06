@@ -36,7 +36,7 @@ def on_affectation_created(sender, instance, created, **kwargs):
 
     if created:
         # Notifier tous les membres de la direction académique
-        admins = User.objects.filter(role='ADMIN_ACADEMIC')
+        admins = User.objects.filter(role__in=['ADMIN_ACADEMIC', 'SYSADMIN'])
         etudiant_nom = instance.etudiant.user.get_full_name()
         directeur_nom = instance.directeur.get_full_name()
         for admin in admins:

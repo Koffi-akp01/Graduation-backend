@@ -15,12 +15,12 @@ from .serializers import (
     SoutenanceSerializer, SalleSerializer, IndisponibiliteSerializer,
     EvaluationSerializer, EvenementCalendrierSerializer,
 )
-from .permissions import EstMembreJury, PeutValiderEvaluation
+from .permissions import PeutValiderEvaluation
 from accounts.permissions import IsDirectionOrOrganisation, IsDirectionAcademique
 
 
 from documents.models import LogEntry
-from .utils import generer_proces_verbal
+from .utils import generer_proces_verbal, planification_automatique
 
 
 # =========================
@@ -41,21 +41,39 @@ class SoutenanceViewSet(viewsets.ModelViewSet):
         user = self.request.user
         if user.role == 'STUDENT':
             return Soutenance.objects.filter(etudiant__user=user)
-        if user.role == 'PRESIDENT_JURY':
-            return Soutenance.objects.filter(president=user)
-        if user.role == 'EXAMINER':
-            return Soutenance.objects.filter(examinateur=user)
-        if user.role in ['INTERNAL_TRAINER', 'EXTERNAL_TRAINER']:
-            return Soutenance.objects.filter(directeur_memoire=user)
-        if user.role in ['ADMIN_ACADEMIC', 'CHARGE_ORGANISATION', 'CHEF_SERVICE_EXAM']:
+        if user.role in ['PRESIDENT_JURY', 'EXAMINER', 'INTERNAL_TRAINER', 'EXTERNAL_TRAINER']:
+            from django.db.models import Q
+            return Soutenance.objects.filter(
+                Q(president=user) | Q(examinateur=user) | Q(directeur_memoire=user)
+            )
+        if user.role in ['ADMIN_ACADEMIC', 'SYSADMIN', 'CHARGE_ORGANISATION', 'CHEF_SERVICE_EXAM']:
             return Soutenance.objects.all()
         return Soutenance.objects.none()
 
     def perform_create(self, serializer):
         student = serializer.validated_data['etudiant']
+
+        # Vérification conformité dossier complète
         erreurs = student.verifier_conformite_dossier()
         if erreurs:
             raise serializers.ValidationError({"blocage": erreurs})
+
+        # Règle 2 docteurs pour les Masters (vérification au niveau vue)
+        filiere = student.filiere_effective
+        if filiere and filiere.niveau == 'MASTER':
+            president   = serializer.validated_data.get('president')
+            examinateur = serializer.validated_data.get('examinateur')
+            docteurs = sum(
+                1 for m in [president, examinateur]
+                if m and getattr(m, 'is_doctor', False)
+            )
+            if docteurs < 2:
+                raise serializers.ValidationError({
+                    "jury": (
+                        "2 docteurs minimum sont requis dans le jury pour une soutenance de Master "
+                        f"(actuellement {docteurs}/2)."
+                    )
+                })
 
         soutenance = serializer.save()
         self._notifier_parties(soutenance)
@@ -184,6 +202,88 @@ class SoutenanceViewSet(viewsets.ModelViewSet):
         soutenance.refresh_from_db()
         return Response(SoutenanceSerializer(soutenance).data)
 
+    @action(detail=False, methods=['post'], url_path='planification-auto',
+            permission_classes=[IsDirectionOrOrganisation])
+    def planification_auto(self, request):
+        """
+        Lance l'algorithme de planification automatique des soutenances.
+
+        Body JSON attendu :
+        {
+            "creneaux"        : ["2025-07-10T08:00:00", ...],
+            "session"         : "7",
+            "salles_ids"      : [1, 2],       // optionnel
+            "presidents_ids"  : [10, 11],     // optionnel
+            "examinateurs_ids": [20, 21]      // optionnel
+        }
+        """
+        from django.utils.dateparse import parse_datetime
+        from accounts.models import User
+        from .models import Salle
+
+        # ── Créneaux ─────────────────────────────────────────────────────
+        creneaux_raw = request.data.get('creneaux', [])
+        if not creneaux_raw:
+            return Response(
+                {'detail': 'Le champ "creneaux" est requis (liste de dates ISO).'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        creneaux = []
+        for c in creneaux_raw:
+            dt = parse_datetime(c)
+            if not dt:
+                return Response(
+                    {'detail': f'Créneau invalide : {c}. Format attendu : YYYY-MM-DDTHH:MM:SS'},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+            creneaux.append(dt)
+
+        # ── Session ───────────────────────────────────────────────────────
+        session = str(request.data.get('session', ''))
+        if not session:
+            return Response(
+                {'detail': 'Le champ "session" est requis (ex: "7" pour juillet).'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        # ── Ressources optionnelles ───────────────────────────────────────
+        salles_ids = request.data.get('salles_ids')
+        salles = Salle.objects.filter(
+            id__in=salles_ids, est_disponible=True
+        ) if salles_ids else None
+
+        presidents_ids = request.data.get('presidents_ids')
+        presidents = User.objects.filter(
+            id__in=presidents_ids, role='PRESIDENT_JURY', is_active=True
+        ) if presidents_ids else None
+
+        examinateurs_ids = request.data.get('examinateurs_ids')
+        examinateurs = User.objects.filter(
+            id__in=examinateurs_ids, role='EXAMINER', is_active=True
+        ) if examinateurs_ids else None
+
+        # ── Lancement ─────────────────────────────────────────────────────
+        try:
+            resultat = planification_automatique(
+                creneaux=creneaux,
+                session=session,
+                salles=salles,
+                presidents=presidents,
+                examinateurs=examinateurs,
+            )
+        except Exception as exc:
+            return Response(
+                {'detail': f'Erreur lors de la planification : {str(exc)}'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+        http_status = (
+            status.HTTP_200_OK if resultat.get('taux', 0) > 0
+            else status.HTTP_207_MULTI_STATUS
+        )
+        return Response(resultat, status=http_status)
+
     @action(detail=False, methods=['get'], permission_classes=[IsDirectionAcademique])
     def statistiques_session(self, request):
         stats = {
@@ -246,20 +346,18 @@ class EvaluationViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         user = self.request.user
-        if user.role in ['PRESIDENT_JURY', 'EXAMINER']:
+        if user.role in ['PRESIDENT_JURY', 'EXAMINER', 'INTERNAL_TRAINER', 'EXTERNAL_TRAINER']:
             return Evaluation.objects.filter(
                 django_models.Q(soutenance__president=user) |
-                django_models.Q(soutenance__examinateur=user)
+                django_models.Q(soutenance__examinateur=user) |
+                django_models.Q(soutenance__directeur_memoire=user)
             )
-        if user.role in ['INTERNAL_TRAINER', 'EXTERNAL_TRAINER']:
-            return Evaluation.objects.filter(soutenance__directeur_memoire=user)
-        if user.role in ['ADMIN_ACADEMIC', 'CHARGE_ORGANISATION', 'CHEF_SERVICE_EXAM']:
+        if user.role in ['ADMIN_ACADEMIC', 'SYSADMIN', 'CHARGE_ORGANISATION', 'CHEF_SERVICE_EXAM']:
             return Evaluation.objects.all()
         return Evaluation.objects.none()
 
     def get_permissions(self):
-        if self.action in ['update', 'partial_update']:
-            return [permissions.IsAuthenticated(), EstMembreJury()]
+        # get_queryset filtre déjà qui voit quoi ; pas besoin de EstMembreJury en plus
         if self.action == 'valider':
             return [permissions.IsAuthenticated(), PeutValiderEvaluation()]
         return [permissions.IsAuthenticated()]
@@ -272,7 +370,14 @@ class EvaluationViewSet(viewsets.ModelViewSet):
             action='UPDATE',
             objet_type='Evaluation',
             objet_id=evaluation.id,
-            details={'notes': serializer.validated_data}
+            details={
+                'note_presentation': evaluation.note_presentation,
+                'note_maitrise':     evaluation.note_maitrise,
+                'note_memoire':      evaluation.note_memoire,
+                'note_reponses':     evaluation.note_reponses,
+                'note_finale':       evaluation.note_finale,
+                'mention':           evaluation.mention,
+            }
         )
 
     @action(detail=True, methods=['post'], url_path='valider')
@@ -299,7 +404,18 @@ class EvaluationViewSet(viewsets.ModelViewSet):
             details={'validation': 'PV généré'}
         )
 
-        return Response({'message': 'Validé'}, status=200)
+        pv_url = None
+        if evaluation.pv_genere:
+            try:
+                pv_url = request.build_absolute_uri(evaluation.pv_genere.url)
+            except Exception:
+                pass
+
+        return Response({
+            'message': 'PV généré et signé avec succès.',
+            'pv_url':  pv_url,
+            'evaluation_id': evaluation.id,
+        }, status=200)
 
     @action(detail=True, methods=['get'], url_path='telecharger-pv')
     def telecharger_pv(self, request, pk=None):
@@ -322,7 +438,7 @@ class EvaluationViewSet(viewsets.ModelViewSet):
 # CALENDRIER DYNAMIQUE
 # ══════════════════════════════════════════════════════════════════════════
 
-_CALENDRIER_WRITE_ROLES = ('ADMIN_ACADEMIC', 'CHARGE_ORGANISATION', 'CHEF_SERVICE_EXAM')
+_CALENDRIER_WRITE_ROLES = ('ADMIN_ACADEMIC', 'SYSADMIN', 'CHARGE_ORGANISATION', 'CHEF_SERVICE_EXAM')
 
 
 class EvenementCalendrierListCreateView(APIView):

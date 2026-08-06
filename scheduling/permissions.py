@@ -15,12 +15,17 @@ class EstPresidentJury(permissions.BasePermission):
         return obj.soutenance.president == request.user
 
 class PeutValiderEvaluation(permissions.BasePermission):
-    """Permission combinée : président ET que toutes les notes soient saisies."""
+    """N'importe quel membre du jury (président, examinateur, directeur) OU un
+    admin peut valider l'évaluation, à condition que les notes soient saisies."""
+    ADMIN_ROLES = {'ADMIN_ACADEMIC', 'SYSADMIN', 'CHARGE_ORGANISATION', 'CHEF_SERVICE_EXAM'}
+
     def has_object_permission(self, request, view, obj):
-        # Vérifie d'abord que c'est le président
-        if obj.soutenance.president != request.user:
+        user = request.user
+        soutenance = obj.soutenance
+        is_jury = user in [soutenance.president, soutenance.examinateur, soutenance.directeur_memoire]
+        is_admin = getattr(user, 'role', None) in self.ADMIN_ROLES
+        if not (is_jury or is_admin):
             return False
-        # Vérifie que toutes les notes sont renseignées (non nulles)
         return all([
             obj.note_presentation is not None,
             obj.note_maitrise is not None,

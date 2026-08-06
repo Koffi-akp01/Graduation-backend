@@ -9,6 +9,9 @@ from .views import (
     CreerArchiveView,
     DetailArchiveView,
     SignerPVView,
+    SignerNumeriqueView,
+    ValiderServiceExamenView,
+    VerifierCodePVView,
     EtudiantsSansArchiveView,
     AnnotationListCreateView,
     AnnotationDetailView,
@@ -26,8 +29,11 @@ urlpatterns = [
     path('archives/',                              ListeArchivesView.as_view(),         name='archive-liste'),
     path('archives/creer/',                        CreerArchiveView.as_view(),           name='archive-creer'),
     path('archives/etudiants-disponibles/',        EtudiantsSansArchiveView.as_view(),  name='archive-etudiants-dispo'),
+    path('archives/verifier/<str:code>/',          VerifierCodePVView.as_view(),        name='archive-verifier-code'),
     path('archives/<int:arch_id>/',                DetailArchiveView.as_view(),          name='archive-detail'),
     path('archives/<int:arch_id>/signer/',         SignerPVView.as_view(),              name='archive-signer'),
+    path('archives/<int:arch_id>/signer-numerique/', SignerNumeriqueView.as_view(),      name='archive-signer-numerique'),
+    path('archives/<int:arch_id>/valider-examen/',   ValiderServiceExamenView.as_view(), name='archive-valider-examen'),
 
     # ── Annotations ───────────────────────────────────────────────────────
     path('<int:doc_id>/annotations/',  AnnotationListCreateView.as_view(), name='annotation-list-create'),

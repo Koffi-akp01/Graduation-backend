@@ -7,23 +7,27 @@ from .models import (
 
 
 class ThemeSoutenanceSerializer(serializers.ModelSerializer):
-    etudiant_nom = serializers.SerializerMethodField(read_only=True)
+    etudiant_nom       = serializers.SerializerMethodField(read_only=True)
+    etudiant_matricule = serializers.SerializerMethodField(read_only=True)
 
     class Meta:
         model = ThemeSoutenance
         fields = [
             'id', 'titre', 'description', 'domaine',
-            'statut', 'etudiant_nom', 'remarques_examinateur',
-            'date_soumission',
+            'statut', 'etudiant_nom', 'etudiant_matricule',
+            'remarques_examinateur', 'date_soumission',
         ]
         read_only_fields = [
-            'id', 'statut', 'etudiant_nom',
+            'id', 'statut', 'etudiant_nom', 'etudiant_matricule',
             'remarques_examinateur', 'date_soumission',
         ]
 
     def get_etudiant_nom(self, obj):
         u = obj.etudiant.user
         return f"{u.first_name} {u.last_name}".strip() or u.username
+
+    def get_etudiant_matricule(self, obj):
+        return obj.etudiant.matricule or ''
 
 
 class StudentProfileSerializer(serializers.ModelSerializer):

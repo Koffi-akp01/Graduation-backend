@@ -22,7 +22,7 @@ class UserViewSet(viewsets.ReadOnlyModelViewSet):
         role_filter = self.request.query_params.get('role')
 
         _CAN_LIST_ALL = {
-            'ADMIN_ACADEMIC', 'CHARGE_ORGANISATION',
+            'SYSADMIN', 'ADMIN_ACADEMIC', 'CHARGE_ORGANISATION',
             'CHEF_SERVICE_EXAM', 'SERVICE_RECOUVREMENT',
         }
         qs = User.objects.all() if user.role in _CAN_LIST_ALL else User.objects.filter(id=user.id)
@@ -33,6 +33,7 @@ class UserViewSet(viewsets.ReadOnlyModelViewSet):
 
 
 _MATRICULE_ROLE_MAP = {
+    'SA': 'SYSADMIN',
     'DM': 'INTERNAL_TRAINER',
     'DA': 'ADMIN_ACADEMIC',
     'SE': 'CHEF_SERVICE_EXAM',

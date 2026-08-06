@@ -108,21 +108,7 @@ DATABASES = {
 
 
 
-# DATABASES = {
-#     'default': {
-
-#         'ENGINE': 'django.db.backends.sqlite3',
-#         'NAME': BASE_DIR / 'db.sqlite3',
-
-#         # 'ENGINE': 'django.db.backends.postgresql',
-#         # 'NAME': 'graduation_plan_db',
-#         # 'USER': 'postgres',
-#         # 'PASSWORD': 'reine',
-#         # 'HOST': 'localhost',
-#         # 'PORT': '5432',
-
-#     }
-# }
+#
 
 # Autorisations CORS pour le développement avec Angular
 CORS_ALLOW_ALL_ORIGINS = True
@@ -170,11 +156,6 @@ STATIC_URL = 'static/'
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
 AUTH_USER_MODEL = 'accounts.User'
-
-import os
-
-MEDIA_URL = '/media/'
-MEDIA_ROOT = os.path.join(BASE_DIR, 'media')
 
 # Configuration de Django Rest Framework
 REST_FRAMEWORK = {

@@ -24,7 +24,7 @@ class BordereauViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         user = self.request.user
-        if user.role in ['SERVICE_RECOUVREMENT', 'ADMIN_ACADEMIC']:
+        if user.role in ['SERVICE_RECOUVREMENT', 'ADMIN_ACADEMIC', 'SYSADMIN']:
             return Bordereau.objects.all().order_by('-date_depot')
         if user.role == 'STUDENT':
             return Bordereau.objects.filter(etudiant__user=user).order_by('-date_depot')
@@ -162,7 +162,7 @@ class ScolariteEtudiantListView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request):
-        if request.user.role not in ('SERVICE_RECOUVREMENT', 'ADMIN_ACADEMIC'):
+        if request.user.role not in ('SERVICE_RECOUVREMENT', 'ADMIN_ACADEMIC', 'SYSADMIN'):
             return Response({'detail': 'Non autorisé.'}, status=403)
         annee_ac = request.query_params.get('annee_academique', '2025-2026')
         etudiants = StudentProfile.objects.select_related('user').all()
@@ -206,7 +206,7 @@ class PaiementScolariteListCreateView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request):
-        if request.user.role not in ('SERVICE_RECOUVREMENT', 'ADMIN_ACADEMIC'):
+        if request.user.role not in ('SERVICE_RECOUVREMENT', 'ADMIN_ACADEMIC', 'SYSADMIN'):
             return Response({'detail': 'Non autorisé.'}, status=403)
         etudiant_id = request.query_params.get('etudiant')
         qs = PaiementScolarite.objects.select_related('etudiant__user', 'valide_par')
@@ -232,7 +232,7 @@ class PaiementScolariteListCreateView(APIView):
         return Response(data)
 
     def post(self, request):
-        if request.user.role not in ('SERVICE_RECOUVREMENT', 'ADMIN_ACADEMIC'):
+        if request.user.role not in ('SERVICE_RECOUVREMENT', 'ADMIN_ACADEMIC', 'SYSADMIN'):
             return Response({'detail': 'Non autorisé.'}, status=403)
         d = request.data
         etudiant_id = d.get('etudiant_id')
@@ -277,7 +277,7 @@ class EngagementListCreateView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request):
-        if request.user.role not in ('SERVICE_RECOUVREMENT', 'ADMIN_ACADEMIC'):
+        if request.user.role not in ('SERVICE_RECOUVREMENT', 'ADMIN_ACADEMIC', 'SYSADMIN'):
             return Response({'detail': 'Non autorisé.'}, status=403)
         etudiant_id = request.query_params.get('etudiant')
         qs = EngagementPaiement.objects.select_related('etudiant__user', 'cree_par')
@@ -305,7 +305,7 @@ class EngagementListCreateView(APIView):
         return Response(data)
 
     def post(self, request):
-        if request.user.role not in ('SERVICE_RECOUVREMENT', 'ADMIN_ACADEMIC'):
+        if request.user.role not in ('SERVICE_RECOUVREMENT', 'ADMIN_ACADEMIC', 'SYSADMIN'):
             return Response({'detail': 'Non autorisé.'}, status=403)
         d = request.data
         etudiant_id   = d.get('etudiant_id')
@@ -349,7 +349,7 @@ class EngagementDetailView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def patch(self, request, pk):
-        if request.user.role not in ('SERVICE_RECOUVREMENT', 'ADMIN_ACADEMIC'):
+        if request.user.role not in ('SERVICE_RECOUVREMENT', 'ADMIN_ACADEMIC', 'SYSADMIN'):
             return Response({'detail': 'Non autorisé.'}, status=403)
         try:
             eng = EngagementPaiement.objects.get(pk=pk)
