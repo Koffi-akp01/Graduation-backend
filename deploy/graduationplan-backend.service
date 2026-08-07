@@ -1,0 +1,20 @@
+[Unit]
+Description=Graduation Plan — API Django (gunicorn)
+After=network.target postgresql.service
+
+[Service]
+Type=simple
+User=www-data
+Group=www-data
+WorkingDirectory=/opt/graduation-plan/backend
+EnvironmentFile=/opt/graduation-plan/backend/.env
+ExecStart=/opt/graduation-plan/backend/venv/bin/gunicorn \
+    --workers 3 \
+    --bind 127.0.0.1:8000 \
+    --access-logfile /opt/graduation-plan/backend/logs/gunicorn-access.log \
+    --error-logfile /opt/graduation-plan/backend/logs/gunicorn-error.log \
+    Graduation_Plan_backend.wsgi:application
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

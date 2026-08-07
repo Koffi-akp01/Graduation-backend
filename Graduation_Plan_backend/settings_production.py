@@ -30,11 +30,11 @@ if not SECRET_KEY:
 # ── Mode production — jamais True en prod ────────────────────────────────────
 DEBUG = False
 
+# DJANGO_ALLOWED_HOSTS : liste séparée par des virgules (ex. "192.168.1.50,localhost").
+# Permet de déployer sur une VM locale (IP LAN) sans modifier ce fichier.
+_default_hosts = 'graduationplan.ipnet.edu,api.graduationplan.ipnet.edu,localhost,127.0.0.1'
 ALLOWED_HOSTS = [
-    'graduationplan.ipnet.edu',
-    'api.graduationplan.ipnet.edu',
-    'localhost',         # Pour les tests de déploiement local uniquement
-    '127.0.0.1',
+    h.strip() for h in os.environ.get('DJANGO_ALLOWED_HOSTS', _default_hosts).split(',') if h.strip()
 ]
 
 # ── Médias et fichiers statiques ─────────────────────────────────────────────
@@ -75,9 +75,26 @@ MIDDLEWARE = [
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
 
-ROOT_URLCONF   = 'Graduation_Plan_backend.urls'
-AUTH_USER_MODEL = 'accounts.User'
+ROOT_URLCONF     = 'Graduation_Plan_backend.urls'
+WSGI_APPLICATION = 'Graduation_Plan_backend.wsgi.application'
+AUTH_USER_MODEL  = 'accounts.User'
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
+
+TEMPLATES = [
+    {
+        'BACKEND': 'django.template.backends.django.DjangoTemplates',
+        'DIRS': [],
+        'APP_DIRS': True,
+        'OPTIONS': {
+            'context_processors': [
+                'django.template.context_processors.debug',
+                'django.template.context_processors.request',
+                'django.contrib.auth.context_processors.auth',
+                'django.contrib.messages.context_processors.messages',
+            ],
+        },
+    },
+]
 
 # ── Base de données PostgreSQL ────────────────────────────────────────────────
 DATABASES = {
@@ -92,23 +109,29 @@ DATABASES = {
     }
 }
 
-# ── CORS — restreindre au domaine frontend uniquement ────────────────────────
+# ── CORS — restreindre au(x) domaine(s)/IP du frontend ───────────────────────
+# DJANGO_CORS_ORIGINS : liste séparée par des virgules (ex. "http://192.168.1.50").
+_default_cors = 'https://graduationplan.ipnet.edu'
 CORS_ALLOW_ALL_ORIGINS = False          # JAMAIS True en production
 CORS_ALLOW_CREDENTIALS = True
 CORS_ALLOWED_ORIGINS = [
-    'https://graduationplan.ipnet.edu',
+    o.strip() for o in os.environ.get('DJANGO_CORS_ORIGINS', _default_cors).split(',') if o.strip()
 ]
 
-# ── HTTPS et cookies sécurisés ───────────────────────────────────────────────
-SECURE_SSL_REDIRECT          = True     # Forcer HTTPS
-SECURE_HSTS_SECONDS          = 31536000 # 1 an — HSTS activé
-SECURE_HSTS_INCLUDE_SUBDOMAINS = True
-SECURE_HSTS_PRELOAD          = True
-SECURE_BROWSER_XSS_FILTER    = True
-SECURE_CONTENT_TYPE_NOSNIFF  = True
-SESSION_COOKIE_SECURE        = True     # Cookie session HTTPS uniquement
-CSRF_COOKIE_SECURE           = True     # Cookie CSRF HTTPS uniquement
-X_FRAME_OPTIONS              = 'DENY'   # Protège contre le clickjacking
+# ── HTTPS et cookies sécurisés ────────────────────────────────────────────────
+# DJANGO_USE_HTTPS=false sur une VM locale sans certificat TLS (sinon redirection
+# HTTPS en boucle infinie, puisqu'aucun serveur HTTPS n'écoute). Laisser à true
+# (par défaut) dès qu'un vrai certificat/domaine est en place.
+_use_https = os.environ.get('DJANGO_USE_HTTPS', 'true').lower() in ('1', 'true', 'yes')
+SECURE_SSL_REDIRECT           = _use_https
+SECURE_HSTS_SECONDS           = 31536000 if _use_https else 0   # 1 an — HSTS activé
+SECURE_HSTS_INCLUDE_SUBDOMAINS = _use_https
+SECURE_HSTS_PRELOAD           = _use_https
+SECURE_BROWSER_XSS_FILTER     = True
+SECURE_CONTENT_TYPE_NOSNIFF   = True
+SESSION_COOKIE_SECURE         = _use_https  # Cookie session HTTPS uniquement
+CSRF_COOKIE_SECURE            = _use_https  # Cookie CSRF HTTPS uniquement
+X_FRAME_OPTIONS               = 'DENY'      # Protège contre le clickjacking
 
 # ── Localisation — CORRECTION 7 ──────────────────────────────────────────────
 LANGUAGE_CODE = 'fr-fr'
