@@ -67,7 +67,7 @@ class Migration(migrations.Migration):
                 apps.get_model('finance', 'TarifScolarite')(annee='1',  scolarite=800000,  inscription=50000),
                 apps.get_model('finance', 'TarifScolarite')(annee='2',  scolarite=900000,  inscription=40000),
                 apps.get_model('finance', 'TarifScolarite')(annee='3',  scolarite=1000000, inscription=30000),
-            ]),
+            ], ignore_conflicts=True),
             migrations.RunPython.noop,
         ),
     ]
