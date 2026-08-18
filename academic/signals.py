@@ -56,6 +56,12 @@ def on_affectation_created(sender, instance, created, **kwargs):
         directeur_user = instance.directeur
 
         if instance.statut == 'ACCEPTE':
+            # Crée immédiatement les 9 étapes de suivi mémoire (étape 1 en
+            # cours, le reste verrouillé) — sans attendre la première visite
+            # d'une page qui les créerait paresseusement.
+            from .models import creer_etapes_suivi
+            creer_etapes_suivi(instance)
+
             # Email à l'étudiant
             _notifier(
                 etudiant_user,
